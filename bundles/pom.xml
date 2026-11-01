@@ -156,11 +156,13 @@
         </repository>
     </repositories>
     <modules>
+        <module>org.eclipse.kura.management.bridge</module>
         <module>org.eclipse.kura.core.net</module>
         <module>org.eclipse.kura.linux.net</module>
         <module>org.eclipse.kura.linux.systemd.provider</module>
         <module>org.eclipse.kura.net.admin.firewall</module>
         <module>org.eclipse.kura.net.configuration</module>
+        <module>org.eclipse.kura.netplan</module>
         <module>org.eclipse.kura.network.threat.manager</module>
         <module>org.eclipse.kura.nm</module>
         <module>org.eclipse.kura.rest.network.configuration.provider</module>

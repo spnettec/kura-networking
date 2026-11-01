@@ -46,5 +46,8 @@
         <module>distrib-firewall</module>
         <module>dp</module>
     </modules>
+    <profiles>
+        <profile><id>netplan-package</id><modules><module>distrib-netplan</module></modules></profile>
+    </profiles>
 </project>
 
