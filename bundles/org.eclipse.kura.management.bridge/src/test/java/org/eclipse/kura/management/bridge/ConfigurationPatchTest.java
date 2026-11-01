@@ -71,9 +71,14 @@ class ConfigurationPatchTest {
         var disabled = new ManagementBridge(java.time.Duration.ofSeconds(25), java.util.Set.of());
         disabled.setConfigurationService(mock(ConfigurationService.class)); disabled.setConfigurationRevisionService(service);
         assertEquals("FORBIDDEN", disabled.handle(frame(params("{\"count\":\"1\"}"))).get("error").getAsString());
-        when(attribute.getMin()).thenReturn("2");
+        when(attribute.getMin()).thenReturn("not-a-number");
         assertEquals("UNSUPPORTED", bridge(service).handle(frame(params("{\"count\":\"1\"}"))).get("error").getAsString());
+        when(attribute.getMin()).thenReturn("2");
+        assertEquals("INVALID_ARGUMENT", bridge(service).handle(frame(params("{\"count\":\"1\"}"))).get("error").getAsString());
         verify(service, never()).updateRevision(anyString(), anyString(), anyMap());
+        assertEquals("fixture.patch", bridge(service).handle(frame(params("{\"count\":\"2\"}")))
+                .getAsJsonObject("result").get("pid").getAsString());
+        verify(service).updateRevision(eq(PID), eq(REVISION), anyMap());
     }
 
     @Test void requiredEmptySetsAreRejectedBeforeWriter() throws Exception {

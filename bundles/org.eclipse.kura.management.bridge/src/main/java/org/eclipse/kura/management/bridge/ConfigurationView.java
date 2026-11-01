@@ -14,6 +14,7 @@ import java.util.TreeSet;
 import java.util.Vector;
 import java.util.regex.Pattern;
 import org.eclipse.kura.configuration.ComponentConfiguration;
+import org.eclipse.kura.configuration.ConfigurationConstraints;
 import org.eclipse.kura.configuration.Password;
 import org.eclipse.kura.configuration.metatype.AD;
 import org.eclipse.kura.configuration.metatype.OCD;
@@ -53,6 +54,16 @@ final class ConfigurationView {
         OCD definition = component.getLocalizedDefinition(locale);
         if (definition == null) { definition = component.getDefinition(); }
         Map<String, AD> attributes = new TreeMap<>();
+        Map<String, AD> authority = new TreeMap<>();
+        OCD base = component.getDefinition();
+        if (base != null && base.getAD() != null) {
+            if (base.getAD().size() > 512) { throw new Rejected("RESOURCE_EXHAUSTED"); }
+            for (AD attribute : base.getAD()) {
+                if (attribute != null && attribute.getId() != null && authority.put(attribute.getId(), attribute) != null) {
+                    throw new Rejected("UNSUPPORTED");
+                }
+            }
+        }
         if (definition != null) {
             result.addProperty("name", budget.text(definition.getName()));
             result.addProperty("description", budget.text(definition.getDescription()));
@@ -89,9 +100,15 @@ final class ConfigurationView {
                 field.addProperty("cardinality", attribute.getCardinality());
                 field.addProperty("required", attribute.isRequired());
             }
-            field.addProperty("editable", ConfigurationPatch.editable(attribute));
-            // Metadata defaults/options may contain secrets; they are never exported.
+            AD contract = authority.getOrDefault(key, attribute);
             boolean sensitive = type == Scalar.PASSWORD || SENSITIVE.matcher(key).find() || containsSecret(value);
+            boolean hasOptions = contract != null && contract.getOption() != null && !contract.getOption().isEmpty();
+            boolean editable = ConfigurationPatch.editable(contract)
+                    && (attribute == null || ConfigurationConstraints.sameContract(contract, attribute))
+                    && !(sensitive && hasOptions);
+            field.addProperty("editable", editable);
+            if (editable) { constraints(field, contract, budget, sensitive); }
+            // Defaults and secret option lists are never exported.
             JsonElement projected = sensitive || type == null ? null : value(value, type, budget);
             field.addProperty("redacted", projected == null);
             if (projected == null) {
@@ -106,6 +123,24 @@ final class ConfigurationView {
             throw new Rejected("RESOURCE_EXHAUSTED");
         }
         return result;
+    }
+
+    private static void constraints(JsonObject field, AD attribute, Budget budget, boolean sensitive) throws Rejected {
+        if (attribute == null) { return; }
+        if (attribute.getMin() != null) { field.addProperty("min", budget.text(attribute.getMin())); }
+        if (attribute.getMax() != null) { field.addProperty("max", budget.text(attribute.getMax())); }
+        if (sensitive) { return; }
+        var options = attribute.getOption();
+        if (options == null || options.isEmpty()) { return; }
+        JsonArray values = new JsonArray();
+        for (var option : options) {
+            if (option == null || option.getValue() == null) { throw new Rejected("UNSUPPORTED"); }
+            JsonObject item = new JsonObject();
+            item.addProperty("value", budget.text(option.getValue()));
+            item.addProperty("label", budget.text(option.getLabel() == null ? option.getValue() : option.getLabel()));
+            values.add(item);
+        }
+        field.add("options", values);
     }
 
     private static boolean containsSecret(Object value) throws Rejected {

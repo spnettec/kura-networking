@@ -39,15 +39,24 @@ public final class ManagementBridge implements LocalAgentService {
     private ThreadPoolExecutor calls;
     private final Duration timeout;
     private final java.util.Set<String> updatePids;
+    private final boolean snapshots;
+    private volatile ConfigurationOutcome outcomes;
     private final Semaphore outgoing = new Semaphore(4);
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
 
     private record Pending(Session owner, String method, CompletableFuture<JsonObject> result) { }
 
     public ManagementBridge() { this(Duration.ofSeconds(25)); }
-    ManagementBridge(Duration timeout) { this(timeout, configuredUpdatePids()); }
-    ManagementBridge(Duration timeout, java.util.Set<String> updatePids) {
-        this.timeout = timeout; this.updatePids = java.util.Set.copyOf(updatePids);
+    ManagementBridge(Duration timeout) { this(timeout, configuredUpdatePids(), configuredSnapshots()); }
+    ManagementBridge(Duration timeout, java.util.Set<String> updatePids) { this(timeout, updatePids, false); }
+    ManagementBridge(Duration timeout, java.util.Set<String> updatePids, boolean snapshots) {
+        this.timeout = timeout; this.updatePids = java.util.Set.copyOf(updatePids); this.snapshots = snapshots;
+    }
+    private static boolean configuredSnapshots() {
+        String value = System.getProperty("kura.management.snapshot.enabled", "false");
+        if (value.equals("true")) { return true; }
+        if (value.equals("false") || value.isEmpty()) { return false; }
+        throw new IllegalArgumentException("Invalid snapshot policy");
     }
     private static java.util.Set<String> configuredUpdatePids() {
         String value = System.getProperty("kura.management.configuration.update.pids", "");
@@ -66,7 +75,9 @@ public final class ManagementBridge implements LocalAgentService {
     public void unsetConfigurationRevisionService(org.eclipse.kura.configuration.ConfigurationRevisionService value) {
         if (this.revisions == value) { this.revisions = null; }
     }
+    void setOutcomeStore(ConfigurationOutcome value) { this.outcomes = value; }
     public void activate() {
+        if (this.outcomes == null) { this.outcomes = ConfigurationOutcome.configured(); }
         this.running = true;
         this.calls = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(4), runnable -> {
             Thread thread = new Thread(runnable, "management-bridge-call"); thread.setDaemon(true); return thread;
@@ -145,7 +156,9 @@ public final class ManagementBridge implements LocalAgentService {
                 JsonObject registration = request("register", "kura.register");
                 JsonArray methods = new JsonArray(); methods.add("kura.configuration.list"); methods.add("kura.snapshot.list");
                 methods.add("kura.configuration.get");
+                methods.add("kura.configuration.outcome");
                 if (!this.updatePids.isEmpty()) { methods.add("kura.configuration.update"); }
+                if (this.snapshots) { methods.add("kura.snapshot.save"); methods.add("kura.snapshot.rollback"); }
                 JsonObject params = new JsonObject(); params.add("methods", methods); registration.add("params", params);
                 FrameCodec.write(current, registration);
                 JsonObject reply = FrameCodec.read(current);
@@ -236,6 +249,7 @@ public final class ManagementBridge implements LocalAgentService {
         }
     }
     JsonObject handle(JsonObject frame) {
+        if ("kura.configuration.outcome".equals(frame.get("method").getAsString())) { return readOutcome(frame); }
         JsonObject reply = response(frame);
         ConfigurationService service = this.configuration;
         if (service == null) { return error(frame, "KURA_UNAVAILABLE"); }
@@ -275,12 +289,37 @@ public final class ManagementBridge implements LocalAgentService {
                             view = ConfigurationView.read(read.configuration(), locale);
                             view.addProperty("revision", read.revision()); view.addProperty("writable", true);
                             view.addProperty("updateEnabled", this.updatePids.contains(pid));
+                            view.addProperty("directConfigAdminCas", false);
+                            try {
+                                var applicability = versioned.applicability(pid);
+                                if (applicability != null) {
+                                    view.addProperty("componentKind", applicability.kind().name());
+                                    view.addProperty("conditionalWrite", applicability.componentOwnsView()
+                                            ? "COMPONENT_VIEW" : "PROVIDER_MONITOR");
+                                }
+                            } catch (org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected ignored) {
+                                // A readable view remains usable; missing classification does not grant a generic editor.
+                            }
                         } catch (org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected e) {
                             view = ConfigurationView.read(component, locale); view.addProperty("writable", false);
                             view.addProperty("writeUnavailable", e.getReason().name());
                         }
                     }
                     reply.add("result", view);
+                    return reply;
+                }
+                case "kura.snapshot.save":
+                case "kura.snapshot.rollback": {
+                    if (!this.snapshots) { return error(frame, "FORBIDDEN"); }
+                    if (!frame.has("params") || !frame.get("params").isJsonObject()) { return error(frame, "INVALID_ARGUMENT"); }
+                    try {
+                        reply.add("result", "kura.snapshot.save".equals(frame.get("method").getAsString())
+                                ? SnapshotCommand.save(service, frame.getAsJsonObject("params"))
+                                : SnapshotCommand.rollback(service, frame.getAsJsonObject("params")));
+                    } catch (org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected e) {
+                        return error(frame, e.getReason().name());
+                    } catch (ConfigurationPatch.Expired e) { return error(frame, "TIMEOUT"); }
+                    catch (Exception e) { return error(frame, SnapshotCommand.classify(e)); }
                     return reply;
                 }
                 case "kura.configuration.update": {
@@ -292,7 +331,8 @@ public final class ManagementBridge implements LocalAgentService {
                         return error(frame, "INVALID_ARGUMENT");
                     }
                     if (!this.updatePids.contains(input.getAsString())) { return error(frame, "FORBIDDEN"); }
-                    try { reply.add("result", ConfigurationPatch.apply(versioned, frame.getAsJsonObject("params"))); }
+                    try { reply.add("result", ConfigurationPatch.apply(versioned, frame.getAsJsonObject("params"), this.outcomes)); }
+                    catch (IOException e) { return error(frame, "OUTCOME_UNKNOWN"); }
                     catch (org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected e) {
                         return error(frame, e.getReason().name());
                     } catch (ConfigurationPatch.Expired e) { return error(frame, "TIMEOUT"); }
@@ -312,6 +352,21 @@ public final class ManagementBridge implements LocalAgentService {
     }
     private static JsonObject response(JsonObject frame) {
         JsonObject reply = frame.deepCopy(); reply.addProperty("kind", "response"); reply.remove("params"); return reply;
+    }
+    private JsonObject readOutcome(JsonObject frame) {
+        JsonObject reply = response(frame);
+        ConfigurationOutcome store = this.outcomes;
+        if (store == null) { return error(frame, "NOT_FOUND"); }
+        if (!frame.has("params") || !frame.get("params").isJsonObject()
+                || !frame.getAsJsonObject("params").keySet().equals(java.util.Set.of("commandId"))) {
+            return error(frame, "INVALID_ARGUMENT");
+        }
+        try {
+            JsonObject found = store.read(frame.getAsJsonObject("params").get("commandId").getAsString());
+            if (found == null) { return error(frame, "NOT_FOUND"); }
+            reply.add("result", found);
+            return reply;
+        } catch (RuntimeException | java.io.IOException e) { return error(frame, "OUTCOME_UNKNOWN"); }
     }
     private static JsonObject error(JsonObject frame, String code) { JsonObject reply = response(frame); reply.addProperty("error", code); return reply; }
     private static void close(SocketChannel channel) { if (channel != null) { try { channel.close(); } catch (IOException ignored) { } } }

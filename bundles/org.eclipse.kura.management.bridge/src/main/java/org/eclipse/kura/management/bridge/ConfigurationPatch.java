@@ -14,6 +14,7 @@ import java.util.Vector;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
+import org.eclipse.kura.configuration.ConfigurationConstraints;
 import org.eclipse.kura.configuration.ConfigurationRevisionService;
 import org.eclipse.kura.configuration.ConfigurationRevisionService.Reason;
 import org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected;
@@ -25,9 +26,17 @@ import org.eclipse.kura.configuration.metatype.Scalar;
 final class ConfigurationPatch {
     private ConfigurationPatch() { }
 
-    static JsonObject apply(ConfigurationRevisionService service, JsonObject params) throws Exception {
-        if (params == null || !params.keySet().equals(Set.of("pid", "expectedRevision", "expiresAtUnixMs", "properties"))
-                || params.toString().getBytes(StandardCharsets.UTF_8).length > 16384) { throw invalid(); }
+    static JsonObject apply(ConfigurationRevisionService service, JsonObject params, ConfigurationOutcome outcomes) throws Exception {
+        if (params == null || params.toString().getBytes(StandardCharsets.UTF_8).length > 16384) { throw invalid(); }
+        boolean tracked = params.has("commandId");
+        var expected = tracked
+                ? Set.of("pid", "expectedRevision", "expiresAtUnixMs", "properties", "commandId")
+                : Set.of("pid", "expectedRevision", "expiresAtUnixMs", "properties");
+        if (!params.keySet().equals(expected)) { throw invalid(); }
+        String commandId = tracked ? text(params.get("commandId")) : null;
+        if (tracked && !commandId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
+            throw invalid();
+        }
         String pid = text(params.get("pid"));
         String revision = text(params.get("expectedRevision"));
         if (pid.isBlank() || pid.getBytes(StandardCharsets.UTF_8).length > 512
@@ -57,28 +66,25 @@ final class ConfigurationPatch {
             if (attribute == null) { throw invalid(); }
             if (!editable(attribute)) { throw new Rejected(Reason.UNSUPPORTED); }
             Object value = convert(attribute, entry.getValue());
-            if (attribute.isRequired() && (value instanceof String text && text.isEmpty()
-                    || value instanceof Password password && password.getPassword().length == 0
-                    || value instanceof Vector<?> vector && vector.isEmpty()
-                    || value.getClass().isArray() && Array.getLength(value) == 0)) { throw invalid(); }
+            var constraint = ConfigurationConstraints.value(attribute, value);
+            if (constraint == ConfigurationConstraints.Status.UNSUPPORTED) { throw new Rejected(Reason.UNSUPPORTED); }
+            if (constraint != ConfigurationConstraints.Status.SATISFIED) { throw invalid(); }
             patch.put(entry.getKey(), value);
         }
         // Recheck after metadata conversion and queueing; no expired request may begin a write.
         if (deadline.getAsLong() <= System.currentTimeMillis()) { throw new Expired(); }
         service.updateRevision(pid, revision, patch);
+        if (tracked && outcomes != null) { outcomes.record(commandId, pid, revision, properties); }
         JsonObject result = new JsonObject();
         result.addProperty("pid", pid); result.addProperty("submitted", true);
         result.addProperty("previousRevision", revision);
         return result;
     }
 
-    // Until complete metatype and SelfConfiguringComponent validation is shipped,
-    // only explicitly audited PIDs and unconstrained declared fields are exposed.
+    // Reviewed PIDs only. Enforceable min/max/options may be edited; uninterpretable
+    // constraints and secret option lists stay closed. This is not a generic editor.
     static boolean editable(AD attribute) {
-        return attribute != null && attribute.getId() != null && attribute.getType() != null && attribute.getMin() == null
-                && attribute.getMax() == null && (attribute.getOption() == null || attribute.getOption().isEmpty())
-                && !Set.of("kura.service.pid", "service.pid", "service.factoryPid", "service.bundleLocation",
-                        "component.id", "component.name").contains(attribute.getId());
+        return ConfigurationConstraints.field(attribute) == ConfigurationConstraints.Status.SATISFIED;
     }
 
     private static Object convert(AD attribute, JsonElement input) throws Rejected {
