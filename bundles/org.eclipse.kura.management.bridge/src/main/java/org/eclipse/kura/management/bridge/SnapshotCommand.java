@@ -37,9 +37,9 @@ final class SnapshotCommand {
             throw new Rejected(Reason.INVALID_ARGUMENT);
         }
         long expected = id(params.get("expectedLatestId"), true);
-        long target = id(params.get("snapshotId"), false);
+        long target = id(params.get("snapshotId"), true);
         deadline(params);
-        if (target == expected) { throw new Rejected(Reason.INVALID_ARGUMENT); }
+        if (target >= expected) { throw new Rejected(Reason.INVALID_ARGUMENT); }
         Set<Long> ids = service.getSnapshots();
         long latest = ids.stream().mapToLong(Long::longValue).max().orElse(0);
         if (latest != expected) { throw new Rejected(Reason.CONFLICT); }

@@ -83,11 +83,21 @@ class SnapshotCommandTest {
         var enabled = bridge(service, true);
         assertEquals("INVALID_ARGUMENT", enabled.handle(frame("kura.snapshot.rollback",
                 params("snapshotId", "4", "expectedLatestId", "4"))).get("error").getAsString());
+        assertEquals("INVALID_ARGUMENT", enabled.handle(frame("kura.snapshot.rollback",
+                params("snapshotId", "5", "expectedLatestId", "4"))).get("error").getAsString());
         assertEquals("NOT_FOUND", enabled.handle(frame("kura.snapshot.rollback",
                 params("snapshotId", "3", "expectedLatestId", "4"))).get("error").getAsString());
         assertEquals("CONFLICT", enabled.handle(frame("kura.snapshot.rollback",
                 params("snapshotId", "2", "expectedLatestId", "9"))).get("error").getAsString());
         verify(service, never()).rollback(org.mockito.ArgumentMatchers.anyLong());
+        when(service.getSnapshots()).thenReturn(Set.of(0L, 2L, 4L));
+        JsonObject initialRolled = enabled.handle(frame("kura.snapshot.rollback",
+                params("snapshotId", "0", "expectedLatestId", "4"))).getAsJsonObject("result");
+        assertTrue(initialRolled.get("rolledBack").getAsBoolean());
+        assertEquals("0", initialRolled.get("snapshotId").getAsString());
+        assertFalse(initialRolled.get("networkRewound").getAsBoolean());
+        verify(service).rollback(0L);
+        when(service.getSnapshots()).thenReturn(Set.of(2L, 4L));
         JsonObject rolled = enabled.handle(frame("kura.snapshot.rollback",
                 params("snapshotId", "2", "expectedLatestId", "4"))).getAsJsonObject("result");
         assertTrue(rolled.get("rolledBack").getAsBoolean());
