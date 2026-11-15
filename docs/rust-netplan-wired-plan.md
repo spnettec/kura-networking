@@ -1,5 +1,7 @@
 # Rust 有线网络改造方案入口
 
+**2026-11-05 已被新方向替代：用户选择保留 NM 为系统网络后端，Kura 独立使用，agent 增加远程/故障管理。** 下文 Netplan 方案及已做原型为历史，保留代码与现场，不继续默认迁移或移除 NM。当前权威入口为 [NM方向核定](../../kura-management-console/docs/management-network-nm-decision-20261105.md)。
+
 2026-10-31：本方案已统一到
 [YOFC Kura 管理体系完整改造方案](../../kura-management-console/docs/management-redesign-plan.md)。
 

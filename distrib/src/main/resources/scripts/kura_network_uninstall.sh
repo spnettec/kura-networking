@@ -16,6 +16,12 @@ STATUS=$1
 BASE_DIR=$2
 KURA_SYMLINK=$3
 
+legacy_firewall_is_owned_by_agent() {
+    [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
+    [ -e "${BASE_DIR}/${KURA_SYMLINK}/framework/firewall-owner-agent" ] ||
+        [ -L "${BASE_DIR}/${KURA_SYMLINK}/framework/firewall-owner-agent" ]
+}
+
 # shellcheck source=/dev/null
 source "${BASE_DIR}/${KURA_SYMLINK}/.data/install_network_config.sh"
 
@@ -63,12 +69,12 @@ restore_netplan() {
   restore_backup_files kurasave /{lib,etc}/netplan/*
 }
 
-restore_nm_installation() {
-    # restore /etc/network/interfaces.kurasave
-    if test -f /etc/network/interfaces.kurasave; then
-        mv /etc/network/interfaces.kurasave /etc/network/interfaces
+restore_legacy_firewall() {
+    HAD_IPTABLES_BACKUP=0
+    if legacy_firewall_is_owned_by_agent; then
+        echo "Agent owns the firewall; preserving legacy backups and forwarding settings"
+        return
     fi
-
     # restore iptables
     HAD_IPTABLES_BACKUP=0
     if test -f /etc/sysconfig/iptables.kurasave; then
@@ -79,6 +85,16 @@ restore_nm_installation() {
         mv "${BASE_DIR}/${KURA_SYMLINK}/.data/ip_forward.kurasave" /proc/sys/net/ipv4/ip_forward
     fi
     
+}
+
+restore_nm_installation() {
+    # restore /etc/network/interfaces.kurasave
+    if test -f /etc/network/interfaces.kurasave; then
+        mv /etc/network/interfaces.kurasave /etc/network/interfaces
+    fi
+
+    restore_legacy_firewall
+
     # restore /etc/default/dnsmasq.kurasave
     if [ -f /etc/default/dnsmasq.kurasave ]; then
         mv /etc/default/dnsmasq.kurasave /etc/default/dnsmasq
@@ -155,6 +171,10 @@ remove_kura_networking_service() {
 }
 
 flush_kernel_iptables() {
+    if legacy_firewall_is_owned_by_agent; then
+        echo "Agent owns the firewall; skipping legacy kernel flush/restore"
+        return
+    fi
     # Kura installs custom chains (input-kura, forward-kura, postrouting-kura, ...)
     # and sets default policies to DROP. Restoring the on-disk config file alone
     # leaves the running kernel locked down. Reset policies first so connectivity
@@ -186,6 +206,10 @@ flush_kernel_iptables() {
 }
 
 reapply_user_iptables_backup() {
+    if legacy_firewall_is_owned_by_agent; then
+        echo "Agent owns the firewall; skipping legacy kernel flush/restore"
+        return
+    fi
     # Only re-apply if restore_nm_installation actually moved a pre-Kura backup
     # back into place. If there was no .kurasave, the file currently on disk is
     # Kura's own iptables-save dump (full of input-kura/forward-kura rules) —

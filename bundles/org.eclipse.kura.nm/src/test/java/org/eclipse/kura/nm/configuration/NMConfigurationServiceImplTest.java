@@ -94,6 +94,7 @@ public class NMConfigurationServiceImplTest {
 
 
     private NMConfigurationServiceImpl networkConfigurationService;
+    private NMDbusConnector nmDbusConnector;
     private final Map<String, Object> properties = new HashMap<>();
     private ComponentConfiguration configuration;
     private Map<String, Object> retrievedProperties;
@@ -103,6 +104,117 @@ public class NMConfigurationServiceImplTest {
     private Event event;
     private final Set<String> dhcpConfigWriterInterfaces = new HashSet<>();
     private KeystoreService keystoreService = mock(KeystoreService.class);
+
+    @Test
+    void agentNatAdditionIsRejectedBeforeNetworkWriteOrMonitorChanges() throws KuraException {
+        assertAgentNatUpdateRejectedBeforeEffects(false, true);
+    }
+
+    @Test
+    void agentNatRemovalIsRejectedBeforeNetworkWriteOrMonitorChanges() throws KuraException {
+        assertAgentNatUpdateRejectedBeforeEffects(true, false);
+    }
+
+    @Test
+    void agentOwnedNetworkWithoutAutomaticNatStillAppliesOrdinarySettings() throws KuraException {
+        String previous = System.getProperty("kura.firewall.provider");
+        try {
+            System.setProperty("kura.firewall.provider", "legacy");
+            givenNetworkConfigurationService();
+            this.properties.putAll(natProperties(false));
+            whenServiceIsActivated();
+            this.posted.set(false);
+            Mockito.clearInvocations(this.nmDbusConnector);
+            System.setProperty("kura.firewall.provider", "agent");
+            Map<String, Object> proposed = natProperties(false);
+            proposed.put("net.interface.lan0.config.ip4.address", "192.0.2.10");
+            Map<String, Object> originalInput = new HashMap<>(proposed);
+            this.networkConfigurationService.update(proposed);
+            Mockito.verify(this.nmDbusConnector).asyncApply(any());
+            assertTrue(this.posted.get());
+            assertEquals("192.0.2.10", this.networkConfigurationService.getConfiguration()
+                    .getConfigurationProperties().get("net.interface.lan0.config.ip4.address"));
+            assertEquals(originalInput, proposed);
+        } finally {
+            restoreFirewallProvider(previous);
+        }
+    }
+
+    @Test
+    void lateNatFailureDoesNotPublishSuccessfulNetworkEvent() throws KuraException {
+        String previous = System.getProperty("kura.firewall.provider");
+        try {
+            System.setProperty("kura.firewall.provider", "legacy");
+            givenNetworkConfigurationService();
+            this.properties.putAll(natProperties(false));
+            whenServiceIsActivated();
+            this.posted.set(false);
+            this.natWriters.close();
+            this.natWriters = Mockito.mockConstruction(FirewallNatConfigWriter.class, (writer, context) ->
+                    Mockito.doThrow(new KuraException(org.eclipse.kura.KuraErrorCode.CONFIGURATION_ERROR,
+                            "late NAT write failure")).when(writer).writeConfiguration());
+            Mockito.clearInvocations(this.nmDbusConnector);
+            this.networkConfigurationService.update(natProperties(true));
+            Mockito.verify(this.nmDbusConnector).asyncApply(any());
+            assertEquals(1, this.natWriters.constructed().size());
+            assertFalse(this.posted.get(), "a late write failure must not be published as success");
+        } finally {
+            restoreFirewallProvider(previous);
+        }
+    }
+
+    private void restoreFirewallProvider(String previous) {
+        if (previous == null) {
+            System.clearProperty("kura.firewall.provider");
+        } else {
+            System.setProperty("kura.firewall.provider", previous);
+        }
+    }
+
+    private void assertAgentNatUpdateRejectedBeforeEffects(boolean oldNat, boolean newNat) throws KuraException {
+        String previous = System.getProperty("kura.firewall.provider");
+        try {
+            System.setProperty("kura.firewall.provider", "legacy");
+            givenNetworkConfigurationService();
+            this.properties.putAll(natProperties(oldNat));
+            whenServiceIsActivated();
+            Map<String, Object> before = new HashMap<>(this.networkConfigurationService.getConfiguration()
+                    .getConfigurationProperties());
+            this.posted.set(false);
+            Mockito.clearInvocations(this.nmDbusConnector, this.dhcpMonitors.constructed().get(0),
+                    this.dnsMonitors.constructed().get(0));
+            // Model the real old writer's ownership rejection after network apply.
+            this.natWriters.close();
+            this.natWriters = Mockito.mockConstruction(FirewallNatConfigWriter.class, (writer, context) ->
+                    Mockito.doThrow(new KuraException(org.eclipse.kura.KuraErrorCode.CONFIGURATION_ERROR,
+                            "FIREWALL_OWNED_BY_AGENT: explicit coordinated NAT transaction required"))
+                            .when(writer).writeConfiguration());
+            System.setProperty("kura.firewall.provider", "agent");
+            this.networkConfigurationService.update(natProperties(newNat));
+            Mockito.verify(this.nmDbusConnector, Mockito.never()).asyncApply(any());
+            Mockito.verifyNoInteractions(this.dhcpMonitors.constructed().get(0), this.dnsMonitors.constructed().get(0));
+            assertTrue(this.natWriters.constructed().isEmpty());
+            assertFalse(this.posted.get(), "an ownership rejection cannot publish a successful network event");
+            assertEquals(before, this.networkConfigurationService.getConfiguration().getConfigurationProperties());
+        } finally {
+            if (previous == null) {
+                System.clearProperty("kura.firewall.provider");
+            } else {
+                System.setProperty("kura.firewall.provider", previous);
+            }
+        }
+    }
+
+    private Map<String, Object> natProperties(boolean nat) {
+        Map<String, Object> values = new HashMap<>();
+        values.put("net.interfaces", "wan0,lan0");
+        values.put("net.interface.wan0.type", "ETHERNET");
+        values.put("net.interface.wan0.config.ip4.status", "netIPv4StatusEnabledWAN");
+        values.put("net.interface.lan0.type", "ETHERNET");
+        values.put("net.interface.lan0.config.ip4.status", "netIPv4StatusEnabledLAN");
+        values.put("net.interface.lan0.config.nat.enabled", nat);
+        return values;
+    }
 
     @Test
     public void shouldPostEventAfterActivationTest() throws InterruptedException, KuraException {
@@ -543,6 +655,7 @@ public class NMConfigurationServiceImplTest {
         ComponentContext componentContextMock = mock(ComponentContext.class);
         BundleContext bundleCtxMock = mock(BundleContext.class);
         NMDbusConnector nmDbusConnectorMock = mock(NMDbusConnector.class);
+        this.nmDbusConnector = nmDbusConnectorMock;
         when(componentContextMock.getBundleContext()).thenReturn(bundleCtxMock);
         this.networkConfigurationService = new NMConfigurationServiceImpl(nmDbusConnectorMock) {
 

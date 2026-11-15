@@ -157,6 +157,7 @@
     </repositories>
     <modules>
         <module>org.eclipse.kura.management.bridge</module>
+        <module>org.eclipse.kura.firewall.agent</module>
         <module>org.eclipse.kura.core.net</module>
         <module>org.eclipse.kura.linux.net</module>
         <module>org.eclipse.kura.linux.systemd.provider</module>

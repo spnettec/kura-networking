@@ -66,6 +66,22 @@ class LocalAgentServiceTest {
     }
 
     @Test
+    void serviceProviderExposesEnrollmentThroughTheActualRegisteredConnection() throws Exception {
+        String revision=java.util.UUID.randomUUID().toString(),request=java.util.UUID.randomUUID().toString();
+        Future<?> remote=connect(channel -> {
+            JsonObject inspection=FrameCodec.read(channel);assertEquals("remote.enrollment-status",inspection.get("method").getAsString());
+            FrameCodec.write(channel,reply(inspection,RemoteManagementAdapterTest.enrollment(false,request,"a".repeat(64))));
+            JsonObject mutation=FrameCodec.read(channel);assertEquals("remote.bind",mutation.get("method").getAsString());
+            var params=mutation.getAsJsonObject("params");assertEquals(java.util.Set.of("expectedRevision","requestId","expectedStageSha256","operator"),params.keySet());
+            assertEquals(request,params.get("requestId").getAsString());assertEquals("session-admin",params.get("operator").getAsString());
+            FrameCodec.write(channel,reply(mutation,RemoteManagementAdapterTest.enrollment(true,request,"a".repeat(64))));
+        });
+        assertEquals("true",this.bridge.getEnrollmentStatus().get("canEnroll"));
+        assertEquals(request,this.bridge.bindIdentity(revision,request,"a".repeat(64),"session-admin").get("acceptedRequestId"));
+        remote.get(5,TimeUnit.SECONDS);
+    }
+
+    @Test
     void outgoingCallDoesNotPreventAgentFromCallingKuraOnTheSameConnection() throws Exception {
         var configuration = mock(ConfigurationService.class);
         when(configuration.getConfigurableComponentPids()).thenReturn(Set.of("fixture.pid"));

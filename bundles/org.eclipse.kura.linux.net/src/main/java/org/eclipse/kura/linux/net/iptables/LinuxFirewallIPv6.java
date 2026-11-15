@@ -51,6 +51,10 @@ public class LinuxFirewallIPv6 extends AbstractLinuxFirewall {
     private LinuxFirewallIPv6(CommandExecutorService executorService) {
         this.executorService = executorService;
         this.iptables = new IptablesConfigIPv6(this.executorService);
+        if (FirewallOwnership.isAgentOwned()) {
+            logger.info("Agent owns the firewall; legacy IPv6 restore is disabled");
+            return;
+        }
         try {
             File cfgFile = new File(this.iptables.getFirewallConfigFileName());
             if (!cfgFile.exists()) {

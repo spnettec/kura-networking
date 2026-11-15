@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<scr:component xmlns:scr="http://www.osgi.org/xmlns/scr/v1.1.0" name="org.eclipse.kura.net.admin.FirewallConfigurationService" immediate="true" configuration-policy="optional" activate="activate">
+ <implementation class="org.eclipse.kura.firewall.agent.AgentFirewall"/>
+ <property name="service.pid" value="org.eclipse.kura.net.admin.FirewallConfigurationService"/><property name="kura.service.pid" value="org.eclipse.kura.net.admin.FirewallConfigurationService"/>
+ <property name="kura.ui.service.hide" type="Boolean" value="true"/>
+ <service><provide interface="org.eclipse.kura.net.firewall.FirewallConfigurationService"/>
+ <provide interface="org.eclipse.kura.configuration.SelfConfiguringComponent"/>
+ <provide interface="org.eclipse.kura.configuration.ExternalConfigurationHandler"/><provide interface="org.eclipse.kura.net.firewall.transaction.FirewallTransactionService"/></service>
+ <reference name="LocalAgentService" interface="org.eclipse.kura.management.bridge.LocalAgentService" cardinality="0..1" policy="dynamic" bind="setLocalAgentService" unbind="unsetLocalAgentService"/>
+</scr:component>

@@ -54,6 +54,10 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
     private LinuxFirewall(CommandExecutorService executorService) {
         this.executorService = executorService;
         this.iptables = new IptablesConfig(this.executorService);
+        if (FirewallOwnership.isAgentOwned()) {
+            logger.info("Agent owns the firewall; legacy first-boot rules and restore are disabled");
+            return;
+        }
         try {
             File cfgFile = new File(this.iptables.getFirewallConfigFileName());
             if (!cfgFile.exists()) {

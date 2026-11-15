@@ -316,10 +316,10 @@ public class NMSettingsConverter {
     private static void setWanPriority(Map<String, Variant<?>> settings, Integer value) {
         if (value == -1) {
             settings.put("route-metric", new Variant<>((long) -1));
-            settings.put("dns-priority", new Variant<>((long) 0));
+            settings.put("dns-priority", new Variant<>(0));
         } else if (value >= 0 && value < Integer.MAX_VALUE) {
             settings.put("route-metric", new Variant<>(value.longValue() + 1));
-            settings.put("dns-priority", new Variant<>(value.longValue() + 1));
+            settings.put("dns-priority", new Variant<>(value + 1));
         } else {
             logger.warn("WAN priority must be a positive integer or -1 to disable the feature. "
                     + "Ignoring route-metric and dns-priority settings.");

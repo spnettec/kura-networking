@@ -27,7 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** Activation never waits for agent connectivity. Reader, writer and Kura calls are independent. */
-public final class ManagementBridge implements LocalAgentService {
+public final class ManagementBridge implements LocalAgentService, org.eclipse.kura.management.RemoteManagementService {
     private static final Logger LOG = LoggerFactory.getLogger(ManagementBridge.class);
     private volatile ConfigurationService configuration;
     private volatile org.eclipse.kura.configuration.ConfigurationRevisionService revisions;
@@ -40,6 +40,12 @@ public final class ManagementBridge implements LocalAgentService {
     private final Duration timeout;
     private final java.util.Set<String> updatePids;
     private final boolean snapshots;
+    private final boolean recoveryVerification = configuredVerification();
+    private volatile org.eclipse.kura.configuration.RecoveryVerificationService recoveryVerifier;
+    private final boolean recoveryCompletion = configuredCompletion();
+    private volatile org.eclipse.kura.configuration.RecoveryCompletionService recoveryCompleter;
+    private final boolean ordinaryVerification = configuredOrdinaryVerification();
+    private OrdinaryStartupCommand ordinaryProbe;
     private volatile ConfigurationOutcome outcomes;
     private final Semaphore outgoing = new Semaphore(4);
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
@@ -57,6 +63,41 @@ public final class ManagementBridge implements LocalAgentService {
         if (value.equals("true")) { return true; }
         if (value.equals("false") || value.isEmpty()) { return false; }
         throw new IllegalArgumentException("Invalid snapshot policy");
+    }
+    private static boolean configuredVerification() {
+        String value=System.getProperty("kura.management.recovery.verification.enabled","false");
+        if(value.equals("true")){return true;}
+        if(value.equals("false") || value.isEmpty()){return false;}
+        throw new IllegalArgumentException("Invalid recovery verification policy");
+    }
+    public void setRecoveryVerificationService(org.eclipse.kura.configuration.RecoveryVerificationService value) { this.recoveryVerifier=value; }
+    private static boolean configuredCompletion() {
+        String value=System.getProperty("kura.management.recovery.completion.enabled","false");
+        if(value.equals("true")){return true;}
+        if(value.equals("false") || value.isEmpty()){return false;}
+        throw new IllegalArgumentException("Invalid recovery completion policy");
+    }
+    private static boolean configuredOrdinaryVerification() {
+        String value=System.getProperty("kura.management.ordinary.verification.enabled","false");
+        if(value.equals("true")){return true;}
+        if(value.equals("false") || value.isEmpty()){return false;}
+        throw new IllegalArgumentException("Invalid ordinary verification policy");
+    }
+    synchronized void setOrdinaryStartupCommand(OrdinaryStartupCommand value){this.ordinaryProbe=value;}
+    private synchronized OrdinaryStartupCommand ordinaryProbe() {
+        if(this.ordinaryProbe==null) {
+            var bundle=org.osgi.framework.FrameworkUtil.getBundle(ManagementBridge.class);
+            if(bundle==null){throw new IllegalStateException();}
+            this.ordinaryProbe=new OrdinaryStartupCommand(bundle.getBundleContext(),System.getProperty("kura.management.ordinary.profile.id",""));
+        }
+        return this.ordinaryProbe;
+    }
+    public void setRecoveryCompletionService(org.eclipse.kura.configuration.RecoveryCompletionService value) { this.recoveryCompleter=value; }
+    public void unsetRecoveryCompletionService(org.eclipse.kura.configuration.RecoveryCompletionService value) {
+        if(this.recoveryCompleter==value){this.recoveryCompleter=null;}
+    }
+    public void unsetRecoveryVerificationService(org.eclipse.kura.configuration.RecoveryVerificationService value) {
+        if(this.recoveryVerifier==value){this.recoveryVerifier=null;}
     }
     private static java.util.Set<String> configuredUpdatePids() {
         String value = System.getProperty("kura.management.configuration.update.pids", "");
@@ -97,6 +138,7 @@ public final class ManagementBridge implements LocalAgentService {
         if (this.connectionThread != null) { this.connectionThread.interrupt(); }
         if (this.deadlines != null) { this.deadlines.shutdownNow(); }
         if (this.calls != null) { this.calls.shutdownNow(); }
+        if (this.ordinaryProbe != null) { this.ordinaryProbe.close(); }
     }
 
     @Override
@@ -141,6 +183,20 @@ public final class ManagementBridge implements LocalAgentService {
         }
     }
 
+    @Override public java.util.Map<String,String> getStatus() throws org.eclipse.kura.KuraException {
+        return new RemoteManagementAdapter(this).getStatus();
+    }
+    @Override public java.util.Map<String,String> setEnabled(String revision, boolean enabled) throws org.eclipse.kura.KuraException {
+        return new RemoteManagementAdapter(this).setEnabled(revision,enabled);
+    }
+
+    @Override public java.util.Map<String,String> getEnrollmentStatus() throws org.eclipse.kura.KuraException {
+        return new RemoteManagementAdapter(this).getEnrollmentStatus();
+    }
+    @Override public java.util.Map<String,String> bindIdentity(String revision,String requestId,String stageSha256,String operator) throws org.eclipse.kura.KuraException {
+        return new RemoteManagementAdapter(this).bindIdentity(revision,requestId,stageSha256,operator);
+    }
+
     private void connectLoop() {
         while (this.running) {
             Session active = null;
@@ -157,6 +213,9 @@ public final class ManagementBridge implements LocalAgentService {
                 JsonArray methods = new JsonArray(); methods.add("kura.configuration.list"); methods.add("kura.snapshot.list");
                 methods.add("kura.configuration.get");
                 methods.add("kura.configuration.outcome");
+                if (this.recoveryVerification) { methods.add("kura.recovery.verify"); }
+                if (this.recoveryCompletion) { methods.add("kura.recovery.complete"); }
+                if (this.ordinaryVerification) { methods.add("kura.ordinary.verify"); }
                 if (!this.updatePids.isEmpty()) { methods.add("kura.configuration.update"); }
                 if (this.snapshots) { methods.add("kura.snapshot.save"); methods.add("kura.snapshot.rollback"); }
                 JsonObject params = new JsonObject(); params.add("methods", methods); registration.add("params", params);
@@ -256,6 +315,34 @@ public final class ManagementBridge implements LocalAgentService {
         try {
             JsonArray values = new JsonArray();
             switch (frame.get("method").getAsString()) {
+                case "kura.ordinary.verify": {
+                    if(!this.ordinaryVerification){return error(frame,"FORBIDDEN");}
+                    if(!frame.has("params") || !frame.get("params").isJsonObject()){return error(frame,"INVALID_ARGUMENT");}
+                    try {reply.add("result",ordinaryProbe().read(service,frame.getAsJsonObject("params")));}
+                    catch(IllegalArgumentException e){return error(frame,"INVALID_ARGUMENT");}
+                    catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+                    return reply;
+                }
+                case "kura.recovery.complete": {
+                    if (!this.recoveryCompletion) { return error(frame,"FORBIDDEN"); }
+                    var completer=this.recoveryCompleter;
+                    if (completer==null) { return error(frame,"UNSUPPORTED"); }
+                    if (!frame.has("params") || !frame.get("params").isJsonObject()) { return error(frame,"INVALID_ARGUMENT"); }
+                    try { reply.add("result",RecoveryCompletionCommand.complete(completer,frame.getAsJsonObject("params"))); }
+                    catch (IllegalArgumentException e) { return error(frame,"INVALID_ARGUMENT"); }
+                    catch (Exception e) { return error(frame,"KURA_UNAVAILABLE"); }
+                    return reply;
+                }
+                case "kura.recovery.verify": {
+                    if (!this.recoveryVerification) { return error(frame,"FORBIDDEN"); }
+                    var verifier=this.recoveryVerifier;
+                    if (verifier==null) { return error(frame,"UNSUPPORTED"); }
+                    if (!frame.has("params") || !frame.get("params").isJsonObject()) { return error(frame,"INVALID_ARGUMENT"); }
+                    try { reply.add("result",RecoveryVerificationCommand.read(verifier,frame.getAsJsonObject("params"))); }
+                    catch (IllegalArgumentException e) { return error(frame,"INVALID_ARGUMENT"); }
+                    catch (Exception e) { return error(frame,"KURA_UNAVAILABLE"); }
+                    return reply;
+                }
                 case "kura.configuration.list": service.getConfigurableComponentPids().stream().sorted().forEach(values::add); break;
                 case "kura.snapshot.list": service.getSnapshots().stream().sorted().forEach(values::add); break;
                 case "kura.configuration.get": {

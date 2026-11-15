@@ -26,6 +26,7 @@ import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.configuration.metatype.Tocd;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.linux.net.iptables.AbstractLinuxFirewall;
+import org.eclipse.kura.linux.net.iptables.FirewallOwnership;
 import org.eclipse.kura.linux.net.iptables.LocalRule;
 import org.eclipse.kura.linux.net.iptables.NATRule;
 import org.eclipse.kura.linux.net.iptables.PortForwardRule;
@@ -63,6 +64,7 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
     }
 
     protected void activate(ComponentContext componentContext, Map<String, Object> properties) {
+        FirewallOwnership.requireLegacyWriter();
         logger.info("Activating FirewallConfigurationService...");
 
         this.firewall = getLinuxFirewall();
@@ -77,6 +79,7 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
     }
 
     public synchronized void updated(Map<String, Object> properties) {
+        FirewallOwnership.requireLegacyWriter();
         if (logger.isDebugEnabled()) {
             logger.debug("updated()");
             for (Entry<String, Object> entry : properties.entrySet()) {
@@ -122,6 +125,7 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
     protected abstract Tocd getDefinition();
 
     public FirewallConfiguration getFirewallConfiguration() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         logger.debug("getting the firewall configuration");
 
         FirewallConfiguration firewallConfiguration = buildFirewallConfiguration();
@@ -209,6 +213,7 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
 
     public void setFirewallOpenPortConfiguration(
             List<FirewallOpenPortConfigIP<? extends IPAddress>> firewallConfiguration) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
 
         logger.debug("setFirewallOpenPortConfiguration() :: Deleting local rules");
         deleteAllLocalRules();
@@ -244,6 +249,7 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
 
     public void setFirewallPortForwardingConfiguration(
             List<FirewallPortForwardConfigIP<? extends IPAddress>> firewallConfiguration) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
 
         logger.debug("setFirewallPortForwardingConfiguration() :: Deleting port forward rules");
         deleteAllPortForwardRules();
@@ -286,6 +292,7 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
     }
 
     public void setFirewallNatConfiguration(List<FirewallNatConfig> natConfigs) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
 
         deleteAllNatRules();
 
@@ -363,6 +370,7 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
 
     public void addFloodingProtectionRules(Set<String> filterFloodingRules, Set<String> natFloodingRules,
             Set<String> mangleFloodingRules) {
+        FirewallOwnership.requireLegacyWriter();
         try {
             this.firewall.setAdditionalRules(filterFloodingRules, natFloodingRules, mangleFloodingRules);
         } catch (KuraException e) {

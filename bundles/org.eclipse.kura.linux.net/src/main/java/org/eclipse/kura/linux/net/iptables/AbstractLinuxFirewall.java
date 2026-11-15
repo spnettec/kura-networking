@@ -48,6 +48,7 @@ public abstract class AbstractLinuxFirewall {
     protected CommandExecutorService executorService;
 
     public void initialize() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         logger.debug("initialize() :: initializing firewall ...");
         this.iptables.restore();
         this.localRules = this.iptables.getLocalRules();
@@ -101,6 +102,7 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void addLocalRules(List<LocalRule> newLocalRules) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         boolean doUpdate = false;
         for (LocalRule newLocalRule : newLocalRules) {
             // make sure it is not already present
@@ -148,6 +150,7 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void addPortForwardRules(List<PortForwardRule> newPortForwardRules) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         boolean doUpdate = false;
         for (PortForwardRule newPortForwardRule : newPortForwardRules) {
             // make sure it is not already present
@@ -227,6 +230,7 @@ public abstract class AbstractLinuxFirewall {
     }
 
     private void addNatRules(List<NATRule> newNatRules, Set<NATRule> rules) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         boolean doUpdate = false;
         for (NATRule newNatRule : newNatRules) {
             // make sure it is not already present
@@ -267,11 +271,13 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void deleteLocalRule(LocalRule rule) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         this.localRules.remove(rule);
         update();
     }
 
     public void deletePortForwardRule(PortForwardRule rule) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         if (this.portForwardRules == null) {
             return;
         }
@@ -280,6 +286,7 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void deleteAutoNatRule(NATRule rule) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         if (this.autoNatRules == null) {
             return;
         }
@@ -288,6 +295,7 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void deleteNatRule(NATRule rule) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         if (this.natRules == null) {
             return;
         }
@@ -296,26 +304,31 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void deleteAllLocalRules() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         this.localRules.clear();
         update();
     }
 
     public void deleteAllPortForwardRules() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         this.portForwardRules.clear();
         update();
     }
 
     public void replaceAllNatRules(Set<NATRule> newNatRules) throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         this.autoNatRules = newNatRules;
         update();
     }
 
     public void deleteAllAutoNatRules() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         this.autoNatRules.clear();
         update();
     }
 
     public void deleteAllNatRules() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         this.natRules.clear();
         update();
     }
@@ -355,19 +368,23 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void disable() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         this.iptables.clearAllChains();
     }
 
     public void allowIcmp() {
+        FirewallOwnership.requireLegacyWriter();
         this.allowIcmp = true;
     }
 
     public void disableIcmp() {
+        FirewallOwnership.requireLegacyWriter();
         this.allowIcmp = false;
     }
 
     public void setAdditionalRules(Set<String> filterRules, Set<String> natRules, Set<String> mangleRules)
             throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         this.additionalFilterRules.clear();
         this.additionalFilterRules.addAll(filterRules);
         this.additionalNatRules.clear();
@@ -378,6 +395,7 @@ public abstract class AbstractLinuxFirewall {
     }
 
     private void update() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         synchronized (lock) {
             updateIptablesConfig();
             this.iptables.clearAllKuraChains();

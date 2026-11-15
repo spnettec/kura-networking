@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scr:component xmlns:scr="http://www.osgi.org/xmlns/scr/v1.4.0" name="org.eclipse.kura.management.bridge" immediate="true" activate="activate" deactivate="deactivate">
   <implementation class="org.eclipse.kura.management.bridge.ManagementBridge"/>
-  <service><provide interface="org.eclipse.kura.management.bridge.LocalAgentService"/></service>
+  <service><provide interface="org.eclipse.kura.management.bridge.LocalAgentService"/><provide interface="org.eclipse.kura.management.RemoteManagementService"/></service>
   <reference name="ConfigurationService" interface="org.eclipse.kura.configuration.ConfigurationService" cardinality="1..1" policy="dynamic" bind="setConfigurationService" unbind="unsetConfigurationService"/>
   <reference name="ConfigurationRevisionService" interface="org.eclipse.kura.configuration.ConfigurationRevisionService" cardinality="0..1" policy="dynamic" bind="setConfigurationRevisionService" unbind="unsetConfigurationRevisionService"/>
+  <reference name="RecoveryVerificationService" interface="org.eclipse.kura.configuration.RecoveryVerificationService" cardinality="0..1" policy="dynamic" bind="setRecoveryVerificationService" unbind="unsetRecoveryVerificationService"/>
+  <reference name="RecoveryCompletionService" interface="org.eclipse.kura.configuration.RecoveryCompletionService" cardinality="0..1" policy="dynamic" bind="setRecoveryCompletionService" unbind="unsetRecoveryCompletionService"/>
 </scr:component>

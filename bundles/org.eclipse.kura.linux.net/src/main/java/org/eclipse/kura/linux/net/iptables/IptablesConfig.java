@@ -169,6 +169,7 @@ public class IptablesConfig extends IptablesConfigConstants {
      * Clears all chains
      */
     public void clearAllChains() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         try (FileOutputStream fos = new FileOutputStream(getFirewallConfigTmpFileName());
                 PrintWriter writer = new PrintWriter(fos)) {
             writer.println(STAR_NAT);
@@ -191,6 +192,7 @@ public class IptablesConfig extends IptablesConfigConstants {
      * Apply a minimal configuration
      */
     public void applyBlockPolicy() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         try (FileOutputStream fos = new FileOutputStream(getFirewallConfigTmpFileName());
                 PrintWriter writer = new PrintWriter(fos)) {
             writer.println(STAR_NAT);
@@ -215,6 +217,7 @@ public class IptablesConfig extends IptablesConfigConstants {
      * Clears all Kura chains
      */
     public void clearAllKuraChains() {
+        FirewallOwnership.requireLegacyWriter();
         internalFlush(INPUT_KURA_CHAIN, FILTER);
         internalFlush(OUTPUT_KURA_CHAIN, FILTER);
         internalFlush(FORWARD_KURA_CHAIN, FILTER);
@@ -272,6 +275,7 @@ public class IptablesConfig extends IptablesConfigConstants {
      * into the Kura chains in /etc/sysconfig/iptables
      */
     public void saveKuraChains() throws KuraException {
+        FirewallOwnership.requireLegacyWriter();
         try (FileOutputStream fos = new FileOutputStream(getFirewallConfigTmpFileName());
                 PrintWriter writer = new PrintWriter(fos)) {
             writer.println(STAR_FILTER);
@@ -346,6 +350,7 @@ public class IptablesConfig extends IptablesConfigConstants {
     }
 
     private void internalSave(String path) {
+        FirewallOwnership.requireLegacyWriter();
         CommandStatus status;
         if (this.executorService != null) {
             if (path == null) {
@@ -362,6 +367,7 @@ public class IptablesConfig extends IptablesConfigConstants {
     }
 
     private CommandStatus execute(String commandLine) {
+        FirewallOwnership.requireLegacyWriter();
         Command command = new Command(commandLine.split(" "));
         command.setExecuteInAShell(true);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -383,6 +389,7 @@ public class IptablesConfig extends IptablesConfigConstants {
      * Temporary configuration file is deleted upon completion.
      */
     public void restore(String filename) {
+        FirewallOwnership.requireLegacyWriter();
         try {
             if (this.executorService != null) {
                 CommandStatus status = execute(getIptablesCommand() + "-restore " + filename);
@@ -882,6 +889,7 @@ public class IptablesConfig extends IptablesConfigConstants {
      * flooding protection rules if needed.
      */
     public void applyRules() {
+        FirewallOwnership.requireLegacyWriter();
         applyPolicies();
         createKuraChains();
         applyLoopbackRules();

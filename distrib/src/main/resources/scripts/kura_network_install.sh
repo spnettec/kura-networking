@@ -16,6 +16,12 @@ STATUS=$1
 BASE_DIR=$2
 KURA_SYMLINK=$3
 
+legacy_firewall_is_owned_by_agent() {
+    [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
+    [ -e "${BASE_DIR}/${KURA_SYMLINK}/framework/firewall-owner-agent" ] ||
+        [ -L "${BASE_DIR}/${KURA_SYMLINK}/framework/firewall-owner-agent" ]
+}
+
 # shellcheck source=/dev/null
 source "${BASE_DIR}/${KURA_SYMLINK}/.data/install_network_config.sh"
 
@@ -115,29 +121,22 @@ EOF
     fi
 }
 
-setup_network_manager() {
-    systemctl daemon-reload
+setup_legacy_firewall_services() {
+    if legacy_firewall_is_owned_by_agent; then
+        echo "Agent owns the firewall; preserving firewall service ownership"
+        return
+    fi
     systemctl_if_present disable firewalld
     systemctl_if_present disable iptables
     systemctl_if_present disable ip6tables
     systemctl_if_present enable firewall
-    systemctl_if_present enable NetworkManager
-    systemctl_if_present enable ModemManager
-    systemctl_if_present stop dnsmasq
-    systemctl_if_present disable dnsmasq
-    systemctl_if_present stop isc-dhcp-server
-    systemctl_if_present disable isc-dhcp-server
-    systemctl_if_present stop isc-dhcp-server6
-    systemctl_if_present disable isc-dhcp-server6
-    systemctl_if_present stop hostapd
-    systemctl_if_present disable hostapd
-    systemctl_if_present stop dhcpcd
-    systemctl_if_present disable dhcpcd
-    systemctl_if_present stop dhcpcd5
-    systemctl_if_present disable dhcpcd5
-    systemctl_if_present stop systemd-networkd
-    systemctl_if_present disable systemd-networkd
+}
 
+setup_legacy_firewall() {
+    if legacy_firewall_is_owned_by_agent; then
+        echo "Agent owns the firewall; skipping legacy service, rules and backup changes"
+        return
+    fi
     # setup iptables
     if [ ! -d /etc/sysconfig ]; then
         mkdir /etc/sysconfig
@@ -161,6 +160,30 @@ setup_network_manager() {
     fi
     sed -i "s|KURA_DIR|${BASE_DIR}/${KURA_SYMLINK}|" /lib/systemd/system/firewall.service
     cp -p /proc/sys/net/ipv4/ip_forward "${BASE_DIR}/${KURA_SYMLINK}/.data/ip_forward.kurasave"
+
+}
+
+setup_network_manager() {
+    systemctl daemon-reload
+    setup_legacy_firewall_services
+    systemctl_if_present enable NetworkManager
+    systemctl_if_present enable ModemManager
+    systemctl_if_present stop dnsmasq
+    systemctl_if_present disable dnsmasq
+    systemctl_if_present stop isc-dhcp-server
+    systemctl_if_present disable isc-dhcp-server
+    systemctl_if_present stop isc-dhcp-server6
+    systemctl_if_present disable isc-dhcp-server6
+    systemctl_if_present stop hostapd
+    systemctl_if_present disable hostapd
+    systemctl_if_present stop dhcpcd
+    systemctl_if_present disable dhcpcd
+    systemctl_if_present stop dhcpcd5
+    systemctl_if_present disable dhcpcd5
+    systemctl_if_present stop systemd-networkd
+    systemctl_if_present disable systemd-networkd
+
+    setup_legacy_firewall
 
     # disables cloud-init if exists and allows interface management to network-manager
     if [ -d /etc/cloud/cloud.cfg.d ]; then

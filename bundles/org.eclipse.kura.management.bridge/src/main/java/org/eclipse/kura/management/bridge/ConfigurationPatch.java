@@ -65,7 +65,8 @@ final class ConfigurationPatch {
             AD attribute = attributes.get(entry.getKey());
             if (attribute == null) { throw invalid(); }
             if (!editable(attribute)) { throw new Rejected(Reason.UNSUPPORTED); }
-            Object value = convert(attribute, entry.getValue());
+            Object current = read.configuration().getConfigurationProperties().get(entry.getKey());
+            Object value = convert(attribute, entry.getValue(), current);
             var constraint = ConfigurationConstraints.value(attribute, value);
             if (constraint == ConfigurationConstraints.Status.UNSUPPORTED) { throw new Rejected(Reason.UNSUPPORTED); }
             if (constraint != ConfigurationConstraints.Status.SATISFIED) { throw invalid(); }
@@ -87,16 +88,19 @@ final class ConfigurationPatch {
         return ConfigurationConstraints.field(attribute) == ConfigurationConstraints.Status.SATISFIED;
     }
 
-    private static Object convert(AD attribute, JsonElement input) throws Rejected {
+    private static Object convert(AD attribute, JsonElement input, Object current) throws Rejected {
         if (attribute.getType() == null) { throw new Rejected(Reason.UNSUPPORTED); }
         int cardinality = attribute.getCardinality();
-        if (cardinality == 0) { return scalar(attribute.getType(), input); }
+        if (ConfigurationConstraints.isScalarValue(attribute, current)) { return scalar(attribute.getType(), input); }
         if (!input.isJsonArray() || input.getAsJsonArray().size() > Math.min(256L, Math.abs((long) cardinality))) {
             throw invalid();
         }
         var values = input.getAsJsonArray();
         if (cardinality < 0) {
-            Vector<Object> result = new Vector<>();
+            // Preserve the current public collection shape so the Core snapshot
+            // does not alternate LIST/VECTOR after an otherwise ordinary edit.
+            java.util.Collection<Object> result = current instanceof java.util.List<?>
+                    && !(current instanceof Vector<?>) ? new java.util.ArrayList<>() : new Vector<>();
             for (JsonElement value : values) { result.add(scalar(attribute.getType(), value)); }
             return result;
         }
@@ -106,6 +110,16 @@ final class ConfigurationPatch {
             case FLOAT -> Float.class; case DOUBLE -> Double.class; case CHAR -> Character.class;
             case PASSWORD -> Password.class;
         };
+        if (current != null && current.getClass().isArray()
+                && current.getClass().getComponentType().isPrimitive()) {
+            Class<?> primitive = current.getClass().getComponentType();
+            if (type == Boolean.class && primitive == boolean.class || type == Byte.class && primitive == byte.class
+                    || type == Short.class && primitive == short.class || type == Integer.class && primitive == int.class
+                    || type == Long.class && primitive == long.class || type == Float.class && primitive == float.class
+                    || type == Double.class && primitive == double.class || type == Character.class && primitive == char.class) {
+                type = primitive;
+            }
+        }
         Object result = Array.newInstance(type, values.size());
         for (int i = 0; i < values.size(); i++) { Array.set(result, i, scalar(attribute.getType(), values.get(i))); }
         return result;

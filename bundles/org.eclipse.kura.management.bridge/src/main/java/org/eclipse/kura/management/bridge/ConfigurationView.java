@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.Vector;
+import java.util.Collection;
 import java.util.regex.Pattern;
 import org.eclipse.kura.configuration.ComponentConfiguration;
 import org.eclipse.kura.configuration.ConfigurationConstraints;
@@ -83,12 +83,16 @@ final class ConfigurationView {
         if (properties == null) { properties = Map.of(); }
         if (properties.size() > 512) { throw new Rejected("RESOURCE_EXHAUSTED"); }
         TreeSet<String> keys = new TreeSet<>(attributes.keySet());
+        keys.addAll(authority.keySet());
         keys.addAll(properties.keySet());
         if (keys.size() > 512) { throw new Rejected("RESOURCE_EXHAUSTED"); }
         JsonArray fields = new JsonArray();
         for (String key : keys) {
-            AD attribute = attributes.get(key);
-            Scalar type = attribute == null ? null : attribute.getType();
+            AD contract = authority.get(key);
+            AD localized = attributes.get(key);
+            AD attribute = localized == null ? contract : localized;
+            // Localization is presentation, never a substitute for the base contract.
+            Scalar type = contract == null ? null : contract.getType();
             Object value = properties.get(key);
             JsonObject field = new JsonObject();
             field.addProperty("id", budget.text(key));
@@ -97,17 +101,25 @@ final class ConfigurationView {
             if (attribute != null) {
                 field.addProperty("name", budget.text(attribute.getName()));
                 field.addProperty("description", budget.text(attribute.getDescription()));
-                field.addProperty("cardinality", attribute.getCardinality());
-                field.addProperty("required", attribute.isRequired());
             }
-            AD contract = authority.getOrDefault(key, attribute);
-            boolean sensitive = type == Scalar.PASSWORD || SENSITIVE.matcher(key).find() || containsSecret(value);
+            if (contract != null) {
+                field.addProperty("cardinality", contract.getCardinality());
+                field.addProperty("valueShape", ConfigurationConstraints.isScalarValue(contract, value)
+                        ? "SCALAR" : contract.getCardinality() < 0 ? "COLLECTION" : "ARRAY");
+                field.addProperty("required", contract.isRequired());
+            }
+            boolean sensitive = type == Scalar.PASSWORD || (localized != null && localized.getType() == Scalar.PASSWORD)
+                    || SENSITIVE.matcher(key).find() || containsSecret(value);
             boolean hasOptions = contract != null && contract.getOption() != null && !contract.getOption().isEmpty();
-            boolean editable = ConfigurationPatch.editable(contract)
-                    && (attribute == null || ConfigurationConstraints.sameContract(contract, attribute))
-                    && !(sensitive && hasOptions);
+            String unavailable = contract == null ? "NO_METATYPE"
+                    : localized != null && !ConfigurationConstraints.sameContract(contract, localized)
+                            ? "LOCALIZATION_MISMATCH"
+                    : sensitive && hasOptions ? "SECRET_OPTIONS"
+                    : !ConfigurationPatch.editable(contract) ? "UNSUPPORTED_CONTRACT" : null;
+            boolean editable = unavailable == null;
             field.addProperty("editable", editable);
-            if (editable) { constraints(field, contract, budget, sensitive); }
+            if (unavailable != null) { field.addProperty("readOnlyReason", unavailable); }
+            if (editable) { constraints(field, contract, localized, budget, sensitive); }
             // Defaults and secret option lists are never exported.
             JsonElement projected = sensitive || type == null ? null : value(value, type, budget);
             field.addProperty("redacted", projected == null);
@@ -125,7 +137,7 @@ final class ConfigurationView {
         return result;
     }
 
-    private static void constraints(JsonObject field, AD attribute, Budget budget, boolean sensitive) throws Rejected {
+    private static void constraints(JsonObject field, AD attribute, AD localized, Budget budget, boolean sensitive) throws Rejected {
         if (attribute == null) { return; }
         if (attribute.getMin() != null) { field.addProperty("min", budget.text(attribute.getMin())); }
         if (attribute.getMax() != null) { field.addProperty("max", budget.text(attribute.getMax())); }
@@ -133,11 +145,15 @@ final class ConfigurationView {
         var options = attribute.getOption();
         if (options == null || options.isEmpty()) { return; }
         JsonArray values = new JsonArray();
-        for (var option : options) {
+        var translated = localized == null ? null : localized.getOption();
+        for (int index = 0; index < options.size(); index++) {
+            var option = options.get(index);
             if (option == null || option.getValue() == null) { throw new Rejected("UNSUPPORTED"); }
             JsonObject item = new JsonObject();
             item.addProperty("value", budget.text(option.getValue()));
-            item.addProperty("label", budget.text(option.getLabel() == null ? option.getValue() : option.getLabel()));
+            String label = translated != null && index < translated.size() && translated.get(index) != null
+                    ? translated.get(index).getLabel() : option.getLabel();
+            item.addProperty("label", budget.text(label == null ? option.getValue() : label));
             values.add(item);
         }
         field.add("options", values);
@@ -145,9 +161,9 @@ final class ConfigurationView {
 
     private static boolean containsSecret(Object value) throws Rejected {
         if (value instanceof Password || value instanceof char[]) { return true; }
-        if (value instanceof Vector<?> vector) {
-            if (vector.size() > 256) { throw new Rejected("RESOURCE_EXHAUSTED"); }
-            for (Object item : vector) { if (item instanceof Password || item instanceof char[]) { return true; } }
+        if (value instanceof Collection<?> collection) {
+            if (collection.size() > 256) { throw new Rejected("RESOURCE_EXHAUSTED"); }
+            for (Object item : collection) { if (item instanceof Password || item instanceof char[]) { return true; } }
         } else if (value != null && value.getClass().isArray()) {
             int size = Array.getLength(value);
             if (size > 256) { throw new Rejected("RESOURCE_EXHAUSTED"); }
@@ -161,9 +177,9 @@ final class ConfigurationView {
 
     private static JsonElement value(Object value, Scalar type, Budget budget) throws Rejected {
         if (value == null) { return JsonNull.INSTANCE; }
-        if (value instanceof Vector<?> vector) {
+        if (value instanceof Collection<?> collection) {
             JsonArray result = new JsonArray();
-            for (Object item : vector) {
+            for (Object item : collection) {
                 JsonElement scalar = scalar(item, type, budget);
                 if (scalar == null) { return null; }
                 result.add(scalar);

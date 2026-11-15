@@ -20,6 +20,7 @@ import org.eclipse.kura.KuraErrorCode;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.linux.net.iptables.LinuxFirewall;
+import org.eclipse.kura.linux.net.iptables.FirewallOwnership;
 import org.eclipse.kura.linux.net.iptables.NATRule;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,10 +39,36 @@ public class FirewallNatConfigWriter {
         this.executorService = executorService;
         this.wanInterfaceNames = wanInterfaceNames;
         this.natInterfaceNames = natInterfaceNames;
-        this.firewall = LinuxFirewall.getInstance(this.executorService);
+        this.firewall = FirewallOwnership.isAgentOwned()
+                ? null : LinuxFirewall.getInstance(this.executorService);
+    }
+
+    /**
+     * Check ownership without constructing a legacy firewall or changing network state.
+     * Both the previous and proposed NAT inputs must pass this before NM applies a change.
+     */
+    public static void preflightOwnership(List<String> wanInterfaceNames, List<String> natInterfaceNames)
+            throws KuraException {
+        if (FirewallOwnership.isAgentOwned()) {
+            requireNoAutomaticNat(wanInterfaceNames, natInterfaceNames);
+        }
+    }
+
+    private static void requireNoAutomaticNat(List<String> wanInterfaceNames, List<String> natInterfaceNames)
+            throws KuraException {
+        if (natInterfaceNames.stream().anyMatch(source -> wanInterfaceNames.stream()
+                .anyMatch(destination -> !source.equalsIgnoreCase(destination)))) {
+            throw new KuraException(KuraErrorCode.CONFIGURATION_ERROR,
+                    "FIREWALL_OWNED_BY_AGENT: NAT changes require an explicit firewall transaction");
+        }
     }
 
     public void writeConfiguration() throws KuraException {
+        if (FirewallOwnership.isAgentOwned()) {
+            requireNoAutomaticNat(this.wanInterfaceNames, this.natInterfaceNames);
+            logger.debug("Agent owns the firewall; NetworkManager performs no legacy NAT write");
+            return;
+        }
         try {
             Set<NATRule> natRules = new HashSet<>();
 

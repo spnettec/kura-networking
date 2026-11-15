@@ -45,6 +45,7 @@ import org.eclipse.kura.net.NetworkService;
 import org.eclipse.kura.net.configuration.NetworkConfigurationServiceCommon;
 import org.eclipse.kura.net.dns.DnsServerService;
 import org.eclipse.kura.nm.NMDbusConnector;
+import org.eclipse.kura.linux.net.iptables.FirewallOwnership;
 import org.eclipse.kura.nm.NetworkProperties;
 import org.eclipse.kura.nm.configuration.event.NetworkConfigurationChangeEvent;
 import org.eclipse.kura.nm.configuration.monitor.DhcpServerMonitor;
@@ -219,12 +220,6 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
             return;
         }
 
-        this.dhcpServerMonitor.stop();
-        this.dhcpServerMonitor.clear();
-
-        this.dnsServerMonitor.stop();
-        this.dnsServerMonitor.clear();
-
         final Map<String, Object> modifiedProps = migrateModemConfigs(receivedProperties);
         final Set<String> interfaces = NetworkConfigurationServiceCommon
                 .getNetworkInterfaceNamesInConfig(modifiedProps);
@@ -240,6 +235,17 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
                     setModemPppNumber(modifiedProps, interfaceName);
                 }
             }
+
+            // A rejected NAT addition/removal must not stop monitors, mutate the
+            // cached configuration or invoke NM before ownership is admitted.
+            preflightFirewallNatRules(this.networkProperties.getProperties());
+            preflightFirewallNatRules(modifiedProps);
+
+            this.dhcpServerMonitor.stop();
+            this.dhcpServerMonitor.clear();
+
+            this.dnsServerMonitor.stop();
+            this.dnsServerMonitor.clear();
 
             mergeNetworkConfigurationProperties(modifiedProps, this.networkProperties.getProperties());
 
@@ -408,8 +414,11 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
     @SuppressWarnings("restriction")
     public synchronized ComponentConfiguration getConfiguration() throws KuraException {
 
-        return NetworkConfigurationServiceCommon.getConfiguration(NetworkConfigurationServiceCommon.PID,
-                this.networkProperties.getProperties(), Optional.empty());
+        ComponentConfiguration configuration = NetworkConfigurationServiceCommon.getConfiguration(
+                NetworkConfigurationServiceCommon.PID, this.networkProperties.getProperties(), Optional.empty());
+        // update() caches received CM properties before converting the separate backend write map.
+        ((org.eclipse.kura.core.configuration.ComponentConfigurationImpl) configuration).setLogicalPasswords(false);
+        return configuration;
 
     }
 
@@ -434,7 +443,26 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
         }
     }
 
-    private void writeFirewallNatRules(Set<String> interfaceIds, Map<String, Object> properties) {
+    private void preflightFirewallNatRules(Map<String, Object> properties) throws KuraException {
+        if (!FirewallOwnership.isAgentOwned()) {
+            return;
+        }
+        NetworkProperties proposed = new NetworkProperties(properties);
+        List<String> wanInterfaceNames = new LinkedList<>();
+        List<String> natInterfaceNames = new LinkedList<>();
+        for (String interfaceId : NetworkConfigurationServiceCommon.getNetworkInterfaceNamesInConfig(properties)) {
+            String interfaceName = getInterfaceName(properties, interfaceId);
+            if (isWanInterface(interfaceId, proposed)) {
+                wanInterfaceNames.add(interfaceName);
+            }
+            if (isNatValid(interfaceId, proposed)) {
+                natInterfaceNames.add(interfaceName);
+            }
+        }
+        FirewallNatConfigWriter.preflightOwnership(wanInterfaceNames, natInterfaceNames);
+    }
+
+    private void writeFirewallNatRules(Set<String> interfaceIds, Map<String, Object> properties) throws KuraException {
         List<String> wanInterfaceNames = new LinkedList<>();
         List<String> natInterfaceNames = new LinkedList<>();
 
@@ -450,13 +478,11 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
             }
         });
 
-        try {
-            FirewallNatConfigWriter firewallNatConfigWriter = new FirewallNatConfigWriter(this.commandExecutorService,
-                    wanInterfaceNames, natInterfaceNames);
-            firewallNatConfigWriter.writeConfiguration();
-        } catch (KuraException e) {
-            logger.error("Failed to write NAT configuration.", e);
-        }
+        FirewallNatConfigWriter firewallNatConfigWriter = new FirewallNatConfigWriter(this.commandExecutorService,
+                wanInterfaceNames, natInterfaceNames);
+        // Preserve the failure for update(): a failed late NAT write cannot
+        // publish a successful network configuration event.
+        firewallNatConfigWriter.writeConfiguration();
     }
 
     private String getInterfaceName(Map<String, Object> properties, String interfaceId) {
@@ -483,7 +509,11 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
     }
 
     private boolean isWanInterface(String interfaceName) {
-        Optional<NetInterfaceStatus> status = getNetInterfaceStatus(interfaceName);
+        return isWanInterface(interfaceName, this.networkProperties);
+    }
+
+    private static boolean isWanInterface(String interfaceName, NetworkProperties properties) {
+        Optional<NetInterfaceStatus> status = getNetInterfaceStatus(interfaceName, properties);
 
         if (status.isPresent()) {
             return status.get() == NetInterfaceStatus.netIPv4StatusEnabledWAN;
@@ -492,11 +522,15 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
     }
 
     private boolean isNatValid(String interfaceName) {
+        return isNatValid(interfaceName, this.networkProperties);
+    }
+
+    private static boolean isNatValid(String interfaceName, NetworkProperties properties) {
         Optional<NetInterfaceType> type = NetworkConfigurationServiceCommon.getNetworkTypeFromProperties(interfaceName,
-                this.networkProperties.getProperties());
-        Optional<Boolean> isNatEnabled = this.networkProperties.getOpt(Boolean.class,
+                properties.getProperties());
+        Optional<Boolean> isNatEnabled = properties.getOpt(Boolean.class,
                 "net.interface.%s.config.nat.enabled", interfaceName);
-        Optional<NetInterfaceStatus> status = getNetInterfaceStatus(interfaceName);
+        Optional<NetInterfaceStatus> status = getNetInterfaceStatus(interfaceName, properties);
 
         if (type.isPresent() && isNatEnabled.isPresent() && status.isPresent()) {
             boolean isSupportedType = SUPPORTED_NAT_INTERFACE_TYPES.contains(type.get());
@@ -556,7 +590,11 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
     }
 
     private Optional<NetInterfaceStatus> getNetInterfaceStatus(String interfaceName) {
-        Optional<String> interfaceStatus = this.networkProperties.getOpt(String.class,
+        return getNetInterfaceStatus(interfaceName, this.networkProperties);
+    }
+
+    private static Optional<NetInterfaceStatus> getNetInterfaceStatus(String interfaceName, NetworkProperties properties) {
+        Optional<String> interfaceStatus = properties.getOpt(String.class,
                 "net.interface.%s.config.ip4.status", interfaceName);
         if (interfaceStatus.isPresent()) {
             return Optional.of(NetInterfaceStatus.valueOf(interfaceStatus.get()));

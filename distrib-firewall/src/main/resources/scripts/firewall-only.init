@@ -9,6 +9,19 @@
 # SPDX-License-Identifier: EPL-2.0
 #
 
+# The durable ownership marker inhibits only this legacy writer. Do not infer
+# ownership from agent availability or restore old rules when the agent is down.
+if ! KURA_FIREWALL_HOME=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd); then
+    echo "Cannot determine the Kura firewall ownership location" >&2
+    exit 1
+fi
+if [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
+        [ -e "${KURA_FIREWALL_HOME}/framework/firewall-owner-agent" ] ||
+        [ -L "${KURA_FIREWALL_HOME}/framework/firewall-owner-agent" ]; then
+    echo "Agent owns the firewall; preserving rules and legacy backups"
+    exit 0
+fi
+
 iptables_config_file=/etc/sysconfig/iptables
 ip6tables_config_file=/etc/sysconfig/ip6tables
 
