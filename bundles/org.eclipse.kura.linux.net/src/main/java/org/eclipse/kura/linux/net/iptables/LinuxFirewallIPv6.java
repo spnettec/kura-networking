@@ -31,7 +31,7 @@ public class LinuxFirewallIPv6 extends AbstractLinuxFirewall {
 
     private static final Logger logger = LoggerFactory.getLogger(LinuxFirewallIPv6.class);
 
-    private static LinuxFirewallIPv6 linuxFirewall;
+    private static volatile LinuxFirewallIPv6 linuxFirewall;
     private static final String IPV6_FORWARD_FILE_NAME = "/proc/sys/net/ipv6/conf/all/forwarding";
 
     // The LinuxFirewall is a singleton, since at the creation of the object
@@ -46,6 +46,15 @@ public class LinuxFirewallIPv6 extends AbstractLinuxFirewall {
             linuxFirewall.setExecutorService(executorService);
         }
         return linuxFirewall;
+    }
+
+    /** Observe the already initialized singleton;never call getInstance from this read. */
+    public static org.eclipse.kura.net.transaction.NetworkWriterStateService.LegacyFirewallFamily observeExistingModel() {
+        var selected=linuxFirewall;
+        if(selected==null)throw new UnsupportedOperationException("UNSUPPORTED: original legacy ipv6 model is absent");
+        var result=selected.observeModel("ipv6");
+        if(selected!=linuxFirewall)throw new IllegalStateException("CONFLICT: original legacy model instance changed");
+        return result;
     }
 
     private LinuxFirewallIPv6(CommandExecutorService executorService) {

@@ -1,0 +1,1079 @@
+{
+  "candidate": {
+    "input": [
+      {
+        "family": "ipv4",
+        "inputInterface": "eth+",
+        "ports": {
+          "first": 5480,
+          "last": 5483
+        },
+        "protocol": "udp",
+        "source": "192.0.2.0/24",
+        "sourceMac": "02:11:22:33:44:55",
+        "sourcePorts": {
+          "first": 1000,
+          "last": 1003
+        }
+      },
+      {
+        "excludedInterface": "ghost+",
+        "family": "ipv4",
+        "ports": {
+          "first": 5500,
+          "last": 5500
+        },
+        "protocol": "tcp",
+        "source": "192.0.2.0/24",
+        "sourcePorts": {
+          "first": 2000,
+          "last": 2003
+        }
+      },
+      {
+        "family": "ipv6",
+        "inputInterface": "eth+",
+        "ports": {
+          "first": 5480,
+          "last": 5483
+        },
+        "protocol": "udp",
+        "source": "2001:db8:1:0:0:0:0:0/64",
+        "sourceMac": "02:11:22:33:44:55",
+        "sourcePorts": {
+          "first": 1000,
+          "last": 1003
+        }
+      },
+      {
+        "excludedInterface": "ghost+",
+        "family": "ipv6",
+        "ports": {
+          "first": 5500,
+          "last": 5500
+        },
+        "protocol": "tcp",
+        "source": "2001:db8:1:0:0:0:0:0/64",
+        "sourcePorts": {
+          "first": 2000,
+          "last": 2003
+        }
+      }
+    ],
+    "ipv4": {
+      "allowIcmp": true,
+      "forwardPolicy": "drop",
+      "inputPolicy": "drop",
+      "outputPolicy": "accept"
+    },
+    "ipv6": {
+      "allowIcmp": true,
+      "forwardPolicy": "drop",
+      "inputPolicy": "drop",
+      "outputPolicy": "accept"
+    },
+    "nat": [
+      {
+        "automatic": false,
+        "destination": "198.51.100.0/24",
+        "family": "ipv4",
+        "inputInterface": "lan0",
+        "masquerade": true,
+        "outputInterface": "wan0",
+        "protocol": "tcp",
+        "ruleType": "IP_FORWARDING",
+        "source": "192.0.2.0/24"
+      },
+      {
+        "automatic": false,
+        "destination": "192.0.2.0/24",
+        "family": "ipv4",
+        "inputInterface": "eth0",
+        "masquerade": false,
+        "outputInterface": "lan0",
+        "protocol": "udp",
+        "ruleType": "IP_FORWARDING",
+        "source": "198.51.100.0/24"
+      },
+      {
+        "automatic": false,
+        "destination": "2001:db8:2:0:0:0:0:0/64",
+        "family": "ipv6",
+        "inputInterface": "lan0",
+        "masquerade": true,
+        "outputInterface": "wan0",
+        "protocol": "tcp",
+        "ruleType": "IP_FORWARDING",
+        "source": "2001:db8:1:0:0:0:0:0/64"
+      },
+      {
+        "automatic": false,
+        "destination": "2001:db8:1:0:0:0:0:0/64",
+        "family": "ipv6",
+        "inputInterface": "eth0",
+        "masquerade": false,
+        "outputInterface": "lan0",
+        "protocol": "udp",
+        "ruleType": "IP_FORWARDING",
+        "source": "2001:db8:2:0:0:0:0:0/64"
+      },
+      {
+        "automatic": true,
+        "family": "ipv4",
+        "inputInterface": "lan0",
+        "masquerade": true,
+        "outputInterface": "wan0"
+      },
+      {
+        "automatic": true,
+        "family": "ipv4",
+        "inputInterface": "eth0",
+        "masquerade": false,
+        "outputInterface": "wan0"
+      },
+      {
+        "automatic": true,
+        "family": "ipv6",
+        "inputInterface": "lan0",
+        "masquerade": true,
+        "outputInterface": "wan0"
+      },
+      {
+        "automatic": true,
+        "family": "ipv6",
+        "inputInterface": "eth0",
+        "masquerade": false,
+        "outputInterface": "wan0"
+      }
+    ],
+    "portForward": [
+      {
+        "address": "198.51.100.8",
+        "family": "ipv4",
+        "inPort": 15400,
+        "inputInterface": "eth0",
+        "masquerade": true,
+        "outPort": 2450,
+        "outputInterface": "lan0",
+        "protocol": "tcp",
+        "source": "192.0.2.0/24",
+        "sourceMac": "02:aa:bb:cc:dd:ee",
+        "sourcePorts": {
+          "first": 3000,
+          "last": 3003
+        }
+      },
+      {
+        "address": "2001:db8:2:0:0:0:0:8",
+        "family": "ipv6",
+        "inPort": 15400,
+        "inputInterface": "eth0",
+        "masquerade": true,
+        "outPort": 2450,
+        "outputInterface": "lan0",
+        "protocol": "tcp",
+        "source": "2001:db8:1:0:0:0:0:0/64",
+        "sourceMac": "02:aa:bb:cc:dd:ee",
+        "sourcePorts": {
+          "first": 3000,
+          "last": 3003
+        }
+      }
+    ],
+    "schemaVersion": 4
+  },
+  "initialized": true,
+  "policyScope": "structuredKuraConfiguration",
+  "preservedSource": {
+    "families": {
+      "ipv4": {
+        "additionalRules": {
+          "filter": [],
+          "mangle": [],
+          "nat": []
+        },
+        "layout": {
+          "tables": [
+            {
+              "chains": [
+                {
+                  "name": "INPUT",
+                  "policy": "DROP"
+                },
+                {
+                  "name": "FORWARD",
+                  "policy": "DROP"
+                },
+                {
+                  "name": "OUTPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "input-kura",
+                  "policy": null
+                },
+                {
+                  "name": "output-kura",
+                  "policy": null
+                },
+                {
+                  "name": "forward-kura",
+                  "policy": null
+                },
+                {
+                  "name": "forward-kura-pf",
+                  "policy": null
+                },
+                {
+                  "name": "forward-kura-ipf",
+                  "policy": null
+                }
+              ],
+              "name": "filter",
+              "rules": [
+                {
+                  "chain": "INPUT",
+                  "specification": "-j input-kura"
+                },
+                {
+                  "chain": "FORWARD",
+                  "specification": "-j forward-kura"
+                },
+                {
+                  "chain": "OUTPUT",
+                  "specification": "-j output-kura"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-i lo -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p icmp -m icmp --icmp-type 8 -m state --state NEW,RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p udp -s 192.0.2.0/24 -i eth+ -m mac --mac-source 02:11:22:33:44:55 --sport 1000:1003 --dport 5480:5483 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p tcp -s 192.0.2.0/24 ! -i ghost+ --sport 2000:2003 --dport 5500 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "output-kura",
+                  "specification": "-p icmp -m icmp --icmp-type 0 -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "output-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-j forward-kura-ipf"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-j forward-kura-pf"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-i lan0 -o wan0 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-i wan0 -o lan0 -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-i eth0 -o wan0 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-i wan0 -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-s 192.0.2.0/24 -d 198.51.100.8/24 -i eth0 -o lan0 -p tcp -m tcp -m mac --mac-source 02:aa:bb:cc:dd:ee --sport 3000:3003 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-s 198.51.100.8/24 -i lan0 -o eth0 -p tcp -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-s 198.51.100.0/24 -d 192.0.2.0/24 -i eth0 -o lan0 -p udp -m udp -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-s 192.0.2.0/24 -i lan0 -o eth0 -p udp -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "forward-kura-ipf",
+                  "specification": "-s 192.0.2.0/24 -d 198.51.100.0/24 -i lan0 -o wan0 -p tcp -m tcp -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-ipf",
+                  "specification": "-s 198.51.100.0/24 -i wan0 -o lan0 -p tcp -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-ipf",
+                  "specification": "-j RETURN"
+                }
+              ]
+            },
+            {
+              "chains": [
+                {
+                  "name": "INPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "OUTPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "PREROUTING",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "POSTROUTING",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "prerouting-kura",
+                  "policy": null
+                },
+                {
+                  "name": "prerouting-kura-pf",
+                  "policy": null
+                },
+                {
+                  "name": "postrouting-kura",
+                  "policy": null
+                },
+                {
+                  "name": "postrouting-kura-pf",
+                  "policy": null
+                },
+                {
+                  "name": "postrouting-kura-ipf",
+                  "policy": null
+                },
+                {
+                  "name": "input-kura",
+                  "policy": null
+                },
+                {
+                  "name": "output-kura",
+                  "policy": null
+                }
+              ],
+              "name": "nat",
+              "rules": [
+                {
+                  "chain": "INPUT",
+                  "specification": "-j input-kura"
+                },
+                {
+                  "chain": "OUTPUT",
+                  "specification": "-j output-kura"
+                },
+                {
+                  "chain": "PREROUTING",
+                  "specification": "-j prerouting-kura"
+                },
+                {
+                  "chain": "POSTROUTING",
+                  "specification": "-j postrouting-kura"
+                },
+                {
+                  "chain": "prerouting-kura",
+                  "specification": "-j prerouting-kura-pf"
+                },
+                {
+                  "chain": "prerouting-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "prerouting-kura-pf",
+                  "specification": "-s 192.0.2.0/24 -i eth0 -p tcp -m mac --mac-source 02:aa:bb:cc:dd:ee -m tcp --sport 3000:3003 --dport 15400 -j DNAT --to-destination 198.51.100.8:2450"
+                },
+                {
+                  "chain": "prerouting-kura-pf",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-j postrouting-kura-ipf"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-j postrouting-kura-pf"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-o wan0 -j MASQUERADE"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "postrouting-kura-pf",
+                  "specification": "-s 192.0.2.0/24 -d 198.51.100.8/24 -o lan0 -p tcp -j MASQUERADE"
+                },
+                {
+                  "chain": "postrouting-kura-pf",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "postrouting-kura-ipf",
+                  "specification": "-s 192.0.2.0/24 -d 198.51.100.0/24 -o wan0 -p tcp -j MASQUERADE"
+                },
+                {
+                  "chain": "postrouting-kura-ipf",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "output-kura",
+                  "specification": "-j RETURN"
+                }
+              ]
+            },
+            {
+              "chains": [
+                {
+                  "name": "INPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "OUTPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "FORWARD",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "PREROUTING",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "POSTROUTING",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "prerouting-kura",
+                  "policy": null
+                },
+                {
+                  "name": "postrouting-kura",
+                  "policy": null
+                },
+                {
+                  "name": "input-kura",
+                  "policy": null
+                },
+                {
+                  "name": "output-kura",
+                  "policy": null
+                },
+                {
+                  "name": "forward-kura",
+                  "policy": null
+                }
+              ],
+              "name": "mangle",
+              "rules": [
+                {
+                  "chain": "INPUT",
+                  "specification": "-j input-kura"
+                },
+                {
+                  "chain": "OUTPUT",
+                  "specification": "-j output-kura"
+                },
+                {
+                  "chain": "FORWARD",
+                  "specification": "-j forward-kura"
+                },
+                {
+                  "chain": "PREROUTING",
+                  "specification": "-j prerouting-kura"
+                },
+                {
+                  "chain": "POSTROUTING",
+                  "specification": "-j postrouting-kura"
+                },
+                {
+                  "chain": "prerouting-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "output-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-j RETURN"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "ipv6": {
+        "additionalRules": {
+          "filter": [],
+          "mangle": [],
+          "nat": []
+        },
+        "layout": {
+          "tables": [
+            {
+              "chains": [
+                {
+                  "name": "INPUT",
+                  "policy": "DROP"
+                },
+                {
+                  "name": "FORWARD",
+                  "policy": "DROP"
+                },
+                {
+                  "name": "OUTPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "input-kura",
+                  "policy": null
+                },
+                {
+                  "name": "output-kura",
+                  "policy": null
+                },
+                {
+                  "name": "forward-kura",
+                  "policy": null
+                },
+                {
+                  "name": "forward-kura-pf",
+                  "policy": null
+                },
+                {
+                  "name": "forward-kura-ipf",
+                  "policy": null
+                }
+              ],
+              "name": "filter",
+              "rules": [
+                {
+                  "chain": "INPUT",
+                  "specification": "-j input-kura"
+                },
+                {
+                  "chain": "FORWARD",
+                  "specification": "-j forward-kura"
+                },
+                {
+                  "chain": "OUTPUT",
+                  "specification": "-j output-kura"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-i lo -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 1 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 2 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 3/0 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 3/1 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 4/0 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 4/1 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 4/2 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 128 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 129 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 144 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 145 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 146 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 147 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 130 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 131 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 132 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 133 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 134 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 135 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 136 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-s fe80::/10 -p ipv6-icmp -m ipv6-icmp --icmpv6-type 141 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-s fe80::/10 -p ipv6-icmp -m ipv6-icmp --icmpv6-type 142 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-s fe80::/10 -p ipv6-icmp -m ipv6-icmp --icmpv6-type 148 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-s fe80::/10 -p ipv6-icmp -m ipv6-icmp --icmpv6-type 149 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 151 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 152 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 153 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p udp -s 2001:db8:1:0:0:0:0:0/64 -i eth+ -m mac --mac-source 02:11:22:33:44:55 --sport 1000:1003 --dport 5480:5483 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-p tcp -s 2001:db8:1:0:0:0:0:0/64 ! -i ghost+ --sport 2000:2003 --dport 5500 -j ACCEPT"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "output-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-j forward-kura-ipf"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-j forward-kura-pf"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 1 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 2 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 3/0 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 3/1 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 4/0 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 4/1 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 4/2 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 144 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 145 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 146 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-p ipv6-icmp -m ipv6-icmp --icmpv6-type 147 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-i lan0 -o wan0 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-i wan0 -o lan0 -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-i eth0 -o wan0 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-i wan0 -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-s 2001:db8:1::/64 -d 2001:db8:2::8/64 -i eth0 -o lan0 -p tcp -m tcp -m mac --mac-source 02:aa:bb:cc:dd:ee --sport 3000:3003 -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-s 2001:db8:2::8/64 -i lan0 -o eth0 -p tcp -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-s 2001:db8:2::/64 -d 2001:db8:1::/64 -i eth0 -o lan0 -p udp -m udp -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-s 2001:db8:1::/64 -i lan0 -o eth0 -p udp -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-pf",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "forward-kura-ipf",
+                  "specification": "-s 2001:db8:1::/64 -d 2001:db8:2::/64 -i lan0 -o wan0 -p tcp -m tcp -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-ipf",
+                  "specification": "-s 2001:db8:2::/64 -i wan0 -o lan0 -p tcp -m state --state RELATED,ESTABLISHED -j ACCEPT"
+                },
+                {
+                  "chain": "forward-kura-ipf",
+                  "specification": "-j RETURN"
+                }
+              ]
+            },
+            {
+              "chains": [
+                {
+                  "name": "INPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "OUTPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "PREROUTING",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "POSTROUTING",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "prerouting-kura",
+                  "policy": null
+                },
+                {
+                  "name": "prerouting-kura-pf",
+                  "policy": null
+                },
+                {
+                  "name": "postrouting-kura",
+                  "policy": null
+                },
+                {
+                  "name": "postrouting-kura-pf",
+                  "policy": null
+                },
+                {
+                  "name": "postrouting-kura-ipf",
+                  "policy": null
+                },
+                {
+                  "name": "input-kura",
+                  "policy": null
+                },
+                {
+                  "name": "output-kura",
+                  "policy": null
+                }
+              ],
+              "name": "nat",
+              "rules": [
+                {
+                  "chain": "INPUT",
+                  "specification": "-j input-kura"
+                },
+                {
+                  "chain": "OUTPUT",
+                  "specification": "-j output-kura"
+                },
+                {
+                  "chain": "PREROUTING",
+                  "specification": "-j prerouting-kura"
+                },
+                {
+                  "chain": "POSTROUTING",
+                  "specification": "-j postrouting-kura"
+                },
+                {
+                  "chain": "prerouting-kura",
+                  "specification": "-j prerouting-kura-pf"
+                },
+                {
+                  "chain": "prerouting-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "prerouting-kura-pf",
+                  "specification": "-s 2001:db8:1::/64 -i eth0 -p tcp -m mac --mac-source 02:aa:bb:cc:dd:ee -m tcp --sport 3000:3003 --dport 15400 -j DNAT --to-destination [2001:db8:2::8]:2450"
+                },
+                {
+                  "chain": "prerouting-kura-pf",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-j postrouting-kura-ipf"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-j postrouting-kura-pf"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-o wan0 -j MASQUERADE"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "postrouting-kura-pf",
+                  "specification": "-s 2001:db8:1::/64 -d 2001:db8:2::8/64 -o lan0 -p tcp -j MASQUERADE"
+                },
+                {
+                  "chain": "postrouting-kura-pf",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "postrouting-kura-ipf",
+                  "specification": "-s 2001:db8:1::/64 -d 2001:db8:2::/64 -o wan0 -p tcp -j MASQUERADE"
+                },
+                {
+                  "chain": "postrouting-kura-ipf",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "output-kura",
+                  "specification": "-j RETURN"
+                }
+              ]
+            },
+            {
+              "chains": [
+                {
+                  "name": "INPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "OUTPUT",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "FORWARD",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "PREROUTING",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "POSTROUTING",
+                  "policy": "ACCEPT"
+                },
+                {
+                  "name": "prerouting-kura",
+                  "policy": null
+                },
+                {
+                  "name": "postrouting-kura",
+                  "policy": null
+                },
+                {
+                  "name": "input-kura",
+                  "policy": null
+                },
+                {
+                  "name": "output-kura",
+                  "policy": null
+                },
+                {
+                  "name": "forward-kura",
+                  "policy": null
+                }
+              ],
+              "name": "mangle",
+              "rules": [
+                {
+                  "chain": "INPUT",
+                  "specification": "-j input-kura"
+                },
+                {
+                  "chain": "OUTPUT",
+                  "specification": "-j output-kura"
+                },
+                {
+                  "chain": "FORWARD",
+                  "specification": "-j forward-kura"
+                },
+                {
+                  "chain": "PREROUTING",
+                  "specification": "-j prerouting-kura"
+                },
+                {
+                  "chain": "POSTROUTING",
+                  "specification": "-j postrouting-kura"
+                },
+                {
+                  "chain": "prerouting-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "postrouting-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "input-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "output-kura",
+                  "specification": "-j RETURN"
+                },
+                {
+                  "chain": "forward-kura",
+                  "specification": "-j RETURN"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "initializationReceiptSha256": "6207550d90b2e018fa8cc81d6cfc2493f0c4ccb6ea423e07fdaadd356f4c2cbf",
+    "kernelLayoutSha256": "c5a779ffe08156a269a84b0a577b7eb59447213fa1f64d1f5befa99b3cf76f7a",
+    "kernelObservation": "initializationAcknowledgement",
+    "layoutSourceKind": "legacy.writer.model.v1",
+    "operationId": "d0e19328-eea0-46de-888b-965c9b40dddf",
+    "originalFirewallDigest": "03e7635131604c5bea6a383c3d70582fe204e10c7d9b720d8029f315b808c4ea",
+    "originalSourceDigest": "ba178dc879c818cc9102d2940adf48258bb5e66ac99b42de6a6b4a2c8a34a620",
+    "planSha256": "8158f70b4b7bef411eb4b244d067a224dee6289d414fefce4083e652edd508b3"
+  },
+  "projectable": true,
+  "revision": 1,
+  "schemaVersion": 1,
+  "sourceDigest": "a7b436d8d85c195a63a88b7e2326d1c3df1d92da8b9ceedd0983aa799d321233",
+  "sourceKind": "nft.imported.confirmed.v1",
+  "transaction": null,
+  "writeEnabled": false,
+  "writeRestriction": "IMPORTED_LAYOUT_UPDATE_UNAVAILABLE"
+}

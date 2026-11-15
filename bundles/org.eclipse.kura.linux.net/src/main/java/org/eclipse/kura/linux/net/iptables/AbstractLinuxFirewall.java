@@ -41,6 +41,8 @@ public abstract class AbstractLinuxFirewall {
     protected Set<NATRule> autoNatRules = new LinkedHashSet<>();
     protected Set<NATRule> natRules = new LinkedHashSet<>();
     protected boolean allowIcmp = false;
+    private final String modelInstanceId=java.util.UUID.randomUUID().toString();
+    private volatile boolean legacyModelAvailable;
     protected final Set<String> additionalFilterRules = new LinkedHashSet<>();
     protected final Set<String> additionalNatRules = new LinkedHashSet<>();
     protected final Set<String> additionalMangleRules = new LinkedHashSet<>();
@@ -48,15 +50,40 @@ public abstract class AbstractLinuxFirewall {
     protected CommandExecutorService executorService;
 
     public void initialize() throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        logger.debug("initialize() :: initializing firewall ...");
-        this.iptables.restore();
-        this.localRules = this.iptables.getLocalRules();
-        this.portForwardRules = this.iptables.getPortForwardRules();
-        this.autoNatRules = this.iptables.getAutoNatRules();
-        this.natRules = this.iptables.getNatRules();
-        this.allowIcmp = true;
-        logger.debug("initialize() :: Parsing current firewall configuration");
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            logger.debug("initialize() :: initializing firewall ...");
+            this.iptables.restore();
+            this.localRules = this.iptables.getLocalRules();
+            this.portForwardRules = this.iptables.getPortForwardRules();
+            this.autoNatRules = this.iptables.getAutoNatRules();
+            this.natRules = this.iptables.getNatRules();
+            this.allowIcmp = true;
+            logger.debug("initialize() :: Parsing current firewall configuration");
+            this.legacyModelAvailable=true;
+        }
+    }
+
+    final org.eclipse.kura.net.transaction.NetworkWriterStateService.LegacyFirewallFamily observeModel(String family) {
+        synchronized(lock) {
+            if(!this.legacyModelAvailable)throw new UnsupportedOperationException("UNSUPPORTED: legacy model was not initialized");
+            Set<LocalRule> locals=new LinkedHashSet<>(java.util.Objects.requireNonNull(this.localRules));
+            Set<PortForwardRule> forwards=new LinkedHashSet<>(java.util.Objects.requireNonNull(this.portForwardRules));
+            Set<NATRule> automatic=new LinkedHashSet<>(java.util.Objects.requireNonNull(this.autoNatRules));
+            Set<NATRule> manual=new LinkedHashSet<>(java.util.Objects.requireNonNull(this.natRules));
+            IptablesConfig copy="ipv6".equals(family)?new IptablesConfigIPv6(locals,forwards,automatic,manual,this.allowIcmp,null)
+                    :new IptablesConfig(locals,forwards,automatic,manual,this.allowIcmp,null);
+            String managed=copy.renderKuraChains();
+            copy.setAdditionalFilterRules(new LinkedHashSet<>(this.additionalFilterRules));
+            copy.setAdditionalNatRules(new LinkedHashSet<>(this.additionalNatRules));
+            copy.setAdditionalMangleRules(new LinkedHashSet<>(this.additionalMangleRules));
+            var nat=automatic.stream().map(row->new org.eclipse.kura.net.transaction.NetworkWriterStateService.AutomaticNat(
+                    row.getSourceInterface(),row.getDestinationInterface(),row.isMasquerade())).toList();
+            return new org.eclipse.kura.net.transaction.NetworkWriterStateService.LegacyFirewallFamily(family,this.modelInstanceId,
+                    this.allowIcmp,copy.renderKuraChains(),managed,LegacyFirewallModel.properties("ipv6".equals(family),locals,forwards,manual),nat,java.util.Map.of("filter",List.copyOf(this.additionalFilterRules),
+                    "nat",List.copyOf(this.additionalNatRules),"mangle",List.copyOf(this.additionalMangleRules)),
+                    manual.stream().map(row->row.getRuleType()==null?RuleType.GENERIC.name():row.getRuleType().name()).toList(),
+                    forwards.stream().map(PortForwardRule::originalDestinationPrefix).toList());
+        }
     }
 
     protected void setExecutorService(CommandExecutorService executorService) {
@@ -102,27 +129,28 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void addLocalRules(List<LocalRule> newLocalRules) throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        boolean doUpdate = false;
-        for (LocalRule newLocalRule : newLocalRules) {
-            // make sure it is not already present
-            boolean addRule = true;
-            for (LocalRule localRule : this.localRules) {
-                if (newLocalRule.equals(localRule)) {
-                    addRule = false;
-                    break;
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            boolean doUpdate = false;
+            for (LocalRule newLocalRule : newLocalRules) {
+                // make sure it is not already present
+                boolean addRule = true;
+                for (LocalRule localRule : this.localRules) {
+                    if (newLocalRule.equals(localRule)) {
+                        addRule = false;
+                        break;
+                    }
+                }
+                if (addRule) {
+                    logger.info("Adding local rule to firewall configuration: {}", newLocalRule);
+                    this.localRules.add(newLocalRule);
+                    doUpdate = true;
+                } else {
+                    logger.warn("Not adding local rule that is already present: {}", newLocalRule);
                 }
             }
-            if (addRule) {
-                logger.info("Adding local rule to firewall configuration: {}", newLocalRule);
-                this.localRules.add(newLocalRule);
-                doUpdate = true;
-            } else {
-                logger.warn("Not adding local rule that is already present: {}", newLocalRule);
+            if (doUpdate) {
+                update();
             }
-        }
-        if (doUpdate) {
-            update();
         }
     }
 
@@ -150,27 +178,28 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void addPortForwardRules(List<PortForwardRule> newPortForwardRules) throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        boolean doUpdate = false;
-        for (PortForwardRule newPortForwardRule : newPortForwardRules) {
-            // make sure it is not already present
-            boolean addRule = true;
-            for (PortForwardRule portForwardRule : this.portForwardRules) {
-                if (newPortForwardRule.equals(portForwardRule)) {
-                    addRule = false;
-                    break;
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            boolean doUpdate = false;
+            for (PortForwardRule newPortForwardRule : newPortForwardRules) {
+                // make sure it is not already present
+                boolean addRule = true;
+                for (PortForwardRule portForwardRule : this.portForwardRules) {
+                    if (newPortForwardRule.equals(portForwardRule)) {
+                        addRule = false;
+                        break;
+                    }
+                }
+                if (addRule) {
+                    logger.info("Adding port forward rule to firewall configuration: {}", newPortForwardRule);
+                    this.portForwardRules.add(newPortForwardRule);
+                    doUpdate = true;
+                } else {
+                    logger.warn("Not adding port forward rule that is already present: {}", newPortForwardRule);
                 }
             }
-            if (addRule) {
-                logger.info("Adding port forward rule to firewall configuration: {}", newPortForwardRule);
-                this.portForwardRules.add(newPortForwardRule);
-                doUpdate = true;
-            } else {
-                logger.warn("Not adding port forward rule that is already present: {}", newPortForwardRule);
+            if (doUpdate) {
+                update();
             }
-        }
-        if (doUpdate) {
-            update();
         }
     }
 
@@ -230,27 +259,28 @@ public abstract class AbstractLinuxFirewall {
     }
 
     private void addNatRules(List<NATRule> newNatRules, Set<NATRule> rules) throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        boolean doUpdate = false;
-        for (NATRule newNatRule : newNatRules) {
-            // make sure it is not already present
-            boolean addRule = true;
-            for (NATRule natRule : rules) {
-                if (newNatRule.equals(natRule)) {
-                    addRule = false;
-                    break;
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            boolean doUpdate = false;
+            for (NATRule newNatRule : newNatRules) {
+                // make sure it is not already present
+                boolean addRule = true;
+                for (NATRule natRule : rules) {
+                    if (newNatRule.equals(natRule)) {
+                        addRule = false;
+                        break;
+                    }
+                }
+                if (addRule) {
+                    logger.info("Adding auto NAT rule to firewall configuration: {}", newNatRule);
+                    rules.add(newNatRule);
+                    doUpdate = true;
+                } else {
+                    logger.warn("Not adding auto nat rule that is already present: {}", newNatRule);
                 }
             }
-            if (addRule) {
-                logger.info("Adding auto NAT rule to firewall configuration: {}", newNatRule);
-                rules.add(newNatRule);
-                doUpdate = true;
-            } else {
-                logger.warn("Not adding auto nat rule that is already present: {}", newNatRule);
+            if (doUpdate) {
+                update();
             }
-        }
-        if (doUpdate) {
-            update();
         }
     }
 
@@ -271,66 +301,75 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void deleteLocalRule(LocalRule rule) throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        this.localRules.remove(rule);
-        update();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.localRules.remove(rule);
+            update();
+        }
     }
 
     public void deletePortForwardRule(PortForwardRule rule) throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        if (this.portForwardRules == null) {
-            return;
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            if (this.portForwardRules == null) {
+                return;
+            }
+            this.portForwardRules.remove(rule);
+            update();
         }
-        this.portForwardRules.remove(rule);
-        update();
     }
 
     public void deleteAutoNatRule(NATRule rule) throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        if (this.autoNatRules == null) {
-            return;
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            if (this.autoNatRules == null) {
+                return;
+            }
+            this.autoNatRules.remove(rule);
+            update();
         }
-        this.autoNatRules.remove(rule);
-        update();
     }
 
     public void deleteNatRule(NATRule rule) throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        if (this.natRules == null) {
-            return;
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            if (this.natRules == null) {
+                return;
+            }
+            this.natRules.remove(rule);
+            update();
         }
-        this.natRules.remove(rule);
-        update();
     }
 
     public void deleteAllLocalRules() throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        this.localRules.clear();
-        update();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.localRules.clear();
+            update();
+        }
     }
 
     public void deleteAllPortForwardRules() throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        this.portForwardRules.clear();
-        update();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.portForwardRules.clear();
+            update();
+        }
     }
 
     public void replaceAllNatRules(Set<NATRule> newNatRules) throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        this.autoNatRules = newNatRules;
-        update();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.autoNatRules = newNatRules;
+            update();
+        }
     }
 
     public void deleteAllAutoNatRules() throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        this.autoNatRules.clear();
-        update();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.autoNatRules.clear();
+            update();
+        }
     }
 
     public void deleteAllNatRules() throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        this.natRules.clear();
-        update();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.natRules.clear();
+            update();
+        }
     }
 
     public void blockAllPorts() throws KuraException {
@@ -368,39 +407,45 @@ public abstract class AbstractLinuxFirewall {
     }
 
     public void disable() throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        this.iptables.clearAllChains();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.iptables.clearAllChains();
+        }
     }
 
     public void allowIcmp() {
-        FirewallOwnership.requireLegacyWriter();
-        this.allowIcmp = true;
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.allowIcmp = true;
+        }
     }
 
     public void disableIcmp() {
-        FirewallOwnership.requireLegacyWriter();
-        this.allowIcmp = false;
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.allowIcmp = false;
+        }
     }
 
     public void setAdditionalRules(Set<String> filterRules, Set<String> natRules, Set<String> mangleRules)
             throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        this.additionalFilterRules.clear();
-        this.additionalFilterRules.addAll(filterRules);
-        this.additionalNatRules.clear();
-        this.additionalNatRules.addAll(natRules);
-        this.additionalMangleRules.clear();
-        this.additionalMangleRules.addAll(mangleRules);
-        update();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            this.additionalFilterRules.clear();
+            this.additionalFilterRules.addAll(filterRules);
+            this.additionalNatRules.clear();
+            this.additionalNatRules.addAll(natRules);
+            this.additionalMangleRules.clear();
+            this.additionalMangleRules.addAll(mangleRules);
+            update();
+        }
     }
 
     private void update() throws KuraException {
-        FirewallOwnership.requireLegacyWriter();
-        synchronized (lock) {
-            updateIptablesConfig();
-            this.iptables.clearAllKuraChains();
-            applyRules();
-            this.iptables.saveKuraChains();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            synchronized (lock) {
+                updateIptablesConfig();
+                this.iptables.clearAllKuraChains();
+                applyRules();
+                this.iptables.saveKuraChains();
+                this.legacyModelAvailable=true;
+            }
         }
     }
 

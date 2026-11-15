@@ -10,6 +10,8 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.osgi.framework.Bundle;
 import org.osgi.framework.BundleContext;
@@ -25,8 +27,65 @@ public final class FirewallOwnership {
     public static final String PROVIDER_PROPERTY = "kura.firewall.provider";
     public static final String OWNER_MARKER = "firewall-owner-agent";
     public static final String SYSTEM_OWNER_MARKER = "/etc/kura/firewall-owner-agent";
+    private static final ReentrantReadWriteLock LOCK = new ReentrantReadWriteLock(true);
 
     private FirewallOwnership() {
+    }
+
+    public static final class Refused extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+        private Refused(String reason) { super(reason); }
+    }
+
+    public static final class LegacyLease implements AutoCloseable {
+        private boolean open = true;
+        private LegacyLease() { }
+        @Override public void close() {
+            if (this.open) { this.open = false; LOCK.readLock().unlock(); }
+        }
+    }
+
+    /** Keep the lease until commands, file writes and cleanup have completed. */
+    public static LegacyLease enterLegacy() {
+        LOCK.readLock().lock();
+        try {
+            requireLegacyWriter();
+            return new LegacyLease();
+        } catch (RuntimeException e) { LOCK.readLock().unlock(); throw e; }
+    }
+
+    /**
+     * Observe participating IPv4/IPv6 legacy writers without changing a rule or
+     * acquiring their component monitors. A provider setting alone suppresses
+     * writes but cannot attest the durable fence required for delegation.
+     * @since 1.4.0
+     */
+    public static void requireAgentQuiescent() {
+        boolean held = false;
+        try {
+            held = LOCK.writeLock().tryLock(1, TimeUnit.SECONDS);
+            if (!held) { throw new Refused("CONFLICT: legacy firewall operations have not drained"); }
+            Bundle bundle = FrameworkUtil.getBundle(FirewallOwnership.class);
+            BundleContext context = bundle == null ? null : bundle.getBundleContext();
+            if (!isAgentOwned() || !(markerPresent(Path.of(SYSTEM_OWNER_MARKER)) || markerPresent(
+                    Path.of(property(context, "kura.home", "/opt/eclipse/kura"), "framework", OWNER_MARKER)))) {
+                throw new Refused("FORBIDDEN: durable firewall owner fence is absent");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new Refused("CONFLICT: interrupted firewall quiescence observation");
+        } finally { if (held) { LOCK.writeLock().unlock(); } }
+    }
+
+    /** Exclusive read of participating legacy model inputs;does not grant ownership. */
+    public static <T> T observeLegacyState(java.util.function.Supplier<T> read) {
+        boolean held=false;
+        try {
+            held=LOCK.writeLock().tryLock(1,TimeUnit.SECONDS);
+            if(!held)throw new Refused("CONFLICT: legacy firewall model writers have not drained");
+            return read.get();
+        } catch(InterruptedException e){Thread.currentThread().interrupt();throw new Refused("CONFLICT: interrupted legacy model read");}
+        finally{if(held)LOCK.writeLock().unlock();}
     }
 
     public static boolean isAgentOwned() {
@@ -61,7 +120,7 @@ public final class FirewallOwnership {
 
     public static void requireLegacyWriter() {
         if (isAgentOwned()) {
-            throw new IllegalStateException("FIREWALL_OWNED_BY_AGENT: legacy firewall writes are disabled");
+            throw new Refused("FIREWALL_OWNED_BY_AGENT: legacy firewall writes are disabled");
         }
     }
 

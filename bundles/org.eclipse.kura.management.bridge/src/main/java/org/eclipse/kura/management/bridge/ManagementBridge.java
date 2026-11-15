@@ -30,7 +30,9 @@ import org.slf4j.LoggerFactory;
 public final class ManagementBridge implements LocalAgentService, org.eclipse.kura.management.RemoteManagementService {
     private static final Logger LOG = LoggerFactory.getLogger(ManagementBridge.class);
     private volatile ConfigurationService configuration;
+    private volatile org.eclipse.kura.net.transaction.NetworkWriterStateService networkWriter;
     private volatile org.eclipse.kura.configuration.ConfigurationRevisionService revisions;
+    private volatile org.eclipse.kura.crypto.CryptoService crypto;
     private volatile boolean running;
     private volatile SocketChannel connecting;
     private volatile Session session;
@@ -50,7 +52,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     private final Semaphore outgoing = new Semaphore(4);
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
 
-    private record Pending(Session owner, String method, CompletableFuture<JsonObject> result) { }
+    private record Pending(Session owner, String method, CompletableFuture<JsonObject> result, long boundedDeadline) { }
 
     public ManagementBridge() { this(Duration.ofSeconds(25)); }
     ManagementBridge(Duration timeout) { this(timeout, configuredUpdatePids(), configuredSnapshots()); }
@@ -110,6 +112,10 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         }
         return pids;
     }
+    public void setNetworkWriterStateService(org.eclipse.kura.net.transaction.NetworkWriterStateService value){this.networkWriter=value;}
+    public void setCryptoService(org.eclipse.kura.crypto.CryptoService value){this.crypto=value;}
+    public void unsetCryptoService(org.eclipse.kura.crypto.CryptoService value){if(this.crypto==value)this.crypto=null;}
+    public void unsetNetworkWriterStateService(org.eclipse.kura.net.transaction.NetworkWriterStateService value){if(this.networkWriter==value)this.networkWriter=null;}
     public void setConfigurationService(ConfigurationService value) { this.configuration = value; }
     public void unsetConfigurationService(ConfigurationService value) { if (this.configuration == value) { this.configuration = null; } }
     public void setConfigurationRevisionService(org.eclipse.kura.configuration.ConfigurationRevisionService value) { this.revisions = value; }
@@ -146,11 +152,23 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         Session current = this.session;
         return this.running && current != null && !current.closed;
     }
+    @Override public String connectionIdentity() {
+        Session current=this.session;return isConnected() && current!=null?current.identity:null;
+    }
+    @Override public JsonElement requestOnConnection(String identity,String id,String method,JsonObject params,Duration budget) throws LocalAgentException {
+        Session current=this.session;
+        if(identity==null || current==null || !identity.equals(current.identity))throw new LocalAgentException("AGENT_UNAVAILABLE",id);
+        if(budget==null || budget.isNegative() || budget.isZero() || budget.compareTo(Duration.ofSeconds(20))>0)throw new LocalAgentException("INVALID_ARGUMENT",id);
+        return requestBounded(current,id,method,params,budget);
+    }
 
     @Override
     public JsonElement request(String id, String method, JsonObject parameters) throws LocalAgentException {
+        return requestBounded(null,id,method,parameters,this.timeout);
+    }
+    private JsonElement requestBounded(Session expected,String id,String method,JsonObject parameters,Duration budget) throws LocalAgentException {
         if (id == null || id.isEmpty() || id.length() > 64 || method == null || method.isEmpty()
-                || method.length() > 128 || parameters == null) {
+                || method.length() > 128 || parameters == null || budget.isNegative() || budget.isZero()) {
             throw new LocalAgentException("INVALID_ARGUMENT", id);
         }
         if (!this.outgoing.tryAcquire()) { throw new LocalAgentException("RESOURCE_EXHAUSTED", id); }
@@ -158,13 +176,14 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         try {
             Session current = this.session;
             if (!isConnected() || current == null) { throw new LocalAgentException("AGENT_UNAVAILABLE", id); }
-            call = new Pending(current, method, new CompletableFuture<>());
+            if(expected!=null && current!=expected){throw new LocalAgentException("UNKNOWN",id);}
+            call = new Pending(current, method, new CompletableFuture<>(),expected==null?0:System.nanoTime()+budget.toNanos());
             if (this.pending.putIfAbsent(id, call) != null) { throw new LocalAgentException("CONFLICT", id); }
             JsonObject frame = request("request", method);
             frame.addProperty("requestId", id);
             frame.add("params", parameters.deepCopy());
             current.send(frame, call);
-            JsonObject reply = call.result.get(this.timeout.toMillis(), TimeUnit.MILLISECONDS);
+            JsonObject reply = call.result.get(budget.toNanos(), TimeUnit.NANOSECONDS);
             if (reply.has("error")) { throw new LocalAgentException(reply.get("error").getAsString(), id); }
             return reply.has("result") ? reply.get("result") : JsonNull.INSTANCE;
         } catch (InterruptedException e) {
@@ -196,6 +215,15 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     @Override public java.util.Map<String,String> bindIdentity(String revision,String requestId,String stageSha256,String operator) throws org.eclipse.kura.KuraException {
         return new RemoteManagementAdapter(this).bindIdentity(revision,requestId,stageSha256,operator);
     }
+    @Override public java.util.Map<String,String> getIdentityRenewalStatus(String operationId) throws org.eclipse.kura.KuraException {
+        return new RemoteManagementAdapter(this).getIdentityRenewalStatus(operationId);
+    }
+    @Override public java.util.Map<String,String> renewIdentity(String operationId,String revision,String previousReceiptSha256,
+            String requestId,String stageSha256,String centerOperationId,String previousCertificateSha256,
+            String certificateSha256,long previousGeneration,long generation,String operator) throws org.eclipse.kura.KuraException {
+        return new RemoteManagementAdapter(this).renewIdentity(operationId,revision,previousReceiptSha256,requestId,
+                stageSha256,centerOperationId,previousCertificateSha256,certificateSha256,previousGeneration,generation,operator);
+    }
 
     private void connectLoop() {
         while (this.running) {
@@ -212,10 +240,16 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 JsonObject registration = request("register", "kura.register");
                 JsonArray methods = new JsonArray(); methods.add("kura.configuration.list"); methods.add("kura.snapshot.list");
                 methods.add("kura.configuration.get");
+                methods.add("kura.network.roles");
+                methods.add("kura.firewall.source");
+                if(this.networkWriter!=null)methods.add("kura.firewall.origin");
+                methods.add("kura.network.fence");
+                methods.add("kura.network.owner");
+                methods.add("kura.network.template.export");
                 methods.add("kura.configuration.outcome");
                 if (this.recoveryVerification) { methods.add("kura.recovery.verify"); }
                 if (this.recoveryCompletion) { methods.add("kura.recovery.complete"); }
-                if (this.ordinaryVerification) { methods.add("kura.ordinary.verify"); }
+                if (this.ordinaryVerification) { methods.add("kura.ordinary.verify"); methods.add("kura.network.startup.profile"); }
                 if (!this.updatePids.isEmpty()) { methods.add("kura.configuration.update"); }
                 if (this.snapshots) { methods.add("kura.snapshot.save"); methods.add("kura.snapshot.rollback"); }
                 JsonObject params = new JsonObject(); params.add("methods", methods); registration.add("params", params);
@@ -251,7 +285,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                         continue;
                     }
                     try { this.calls.execute(() -> {
-                        try { owner.send(handle(frame)); } catch (IOException e) { owner.close(); }
+                        try { owner.send(handle(frame,owner)); } catch (IOException e) { owner.close(); }
                     }); } catch (RejectedExecutionException e) { owner.send(error(frame, "RESOURCE_EXHAUSTED")); }
                 }
             } catch (Exception e) {
@@ -266,6 +300,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     }
 
     private final class Session {
+        private final String identity=UUID.randomUUID().toString();
         private final SocketChannel channel;
         private final ThreadPoolExecutor writer;
         private volatile boolean closed;
@@ -286,7 +321,8 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
             if (this.closed) { throw new LocalAgentException("AGENT_UNAVAILABLE", id); }
             try {
                 this.writer.execute(() -> {
-                    if (expected != null && pending.get(id) != expected) { return; }
+                    if (expected != null && (pending.get(id) != expected
+                            || (expected.boundedDeadline!=0 && System.nanoTime()>=expected.boundedDeadline))) { return; }
                     try {
                         var writeDeadline = deadlines.schedule(this::close, 5, TimeUnit.SECONDS);
                         try { FrameCodec.write(this.channel, frame); }
@@ -308,13 +344,95 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         }
     }
     JsonObject handle(JsonObject frame) {
+        return handle(frame,this.session);
+    }
+    private JsonObject handle(JsonObject frame,Session exportSession) {
+        if("kura.network.template.export".equals(frame.get("method").getAsString())) {
+            if(!frame.has("params") || !frame.get("params").isJsonObject())return error(frame,"INVALID_ARGUMENT");
+            var versioned=this.revisions;var encryption=this.crypto;
+            try {
+                var result=NmTemplateExport.export(frame.getAsJsonObject("params"),versioned,encryption,
+                    ()->exportSession!=null && !exportSession.closed && this.session==exportSession && this.running
+                        && this.revisions==versioned && this.crypto==encryption && encryption.hasCustomEncryptionKey(),
+                    (chunk,remaining)->requestBounded(exportSession,UUID.randomUUID().toString(),"network.nm.template.deposit",chunk,remaining),
+                    this.timeout.compareTo(Duration.ofSeconds(20))<0?this.timeout:Duration.ofSeconds(20));
+                var reply=response(frame);reply.add("result",result);return reply;
+            } catch(NmTemplateExport.Rejected e){return error(frame,e.code);}
+        }
         if ("kura.configuration.outcome".equals(frame.get("method").getAsString())) { return readOutcome(frame); }
+        if ("kura.firewall.origin".equals(frame.get("method").getAsString())) {
+            if(!frame.has("params")||!frame.get("params").isJsonObject())return error(frame,"INVALID_ARGUMENT");
+            final String revision;
+            try {var params=frame.getAsJsonObject("params");NmTemplateCodec.keys(params,"networkRevision");revision=NmTemplateCodec.string(params,"networkRevision");}
+            catch(RuntimeException e){return error(frame,"INVALID_ARGUMENT");}
+            var selected=this.revisions;var writer=this.networkWriter;
+            if(selected==null||writer==null)return error(frame,"UNSUPPORTED");
+            try {
+                var value=LegacyFirewallOrigin.read(selected,writer,revision,()->this.revisions==selected&&this.networkWriter==writer);
+                var reply=response(frame);reply.add("result",value);return reply;
+            } catch(UnsupportedOperationException e){return error(frame,"UNSUPPORTED");}
+            catch(org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected e){return error(frame,e.getReason().name());}
+            catch(IllegalStateException e){return error(frame,e.getMessage()!=null&&e.getMessage().startsWith("RESOURCE_EXHAUSTED:")?"RESOURCE_EXHAUSTED":"CONFLICT");}
+            catch(IllegalArgumentException e){return error(frame,"CONFLICT");}
+            catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+        }
+        if ("kura.firewall.source".equals(frame.get("method").getAsString())) {
+            if(!frame.has("params") || !frame.get("params").isJsonObject())return error(frame,"INVALID_ARGUMENT");
+            final String revision;
+            try {var params=frame.getAsJsonObject("params");NmTemplateCodec.keys(params,"networkRevision");revision=NmTemplateCodec.string(params,"networkRevision");}
+            catch(RuntimeException e){return error(frame,"INVALID_ARGUMENT");}
+            var selected=this.revisions;
+            if(selected==null){return error(frame,"UNSUPPORTED");}
+            try {
+                var source=LegacyFirewallSource.read(selected,revision);
+                if(this.revisions!=selected){return error(frame,"CONFLICT");}
+                var reply=response(frame);reply.add("result",source);return reply;
+            } catch(org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected e){return error(frame,e.getReason().name());}
+            catch(IllegalArgumentException e) {
+                String message=e.getMessage();
+                for(String code:new String[]{"CONFLICT","UNSUPPORTED","RESOURCE_EXHAUSTED"})
+                    if(message!=null && message.startsWith(code+":"))return error(frame,code);
+                return error(frame,"INVALID_ARGUMENT");
+            } catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+        }
+        if (java.util.Set.of("kura.network.roles","kura.network.fence","kura.network.owner").contains(frame.get("method").getAsString())) {
+            if(frame.has("params") && !frame.get("params").isJsonNull()
+                    && (!frame.get("params").isJsonObject() || !frame.getAsJsonObject("params").isEmpty())) {
+                return error(frame,"INVALID_ARGUMENT");
+            }
+            var revisions=this.revisions;if(revisions==null){return error(frame,"UNSUPPORTED");}
+            try {
+                var reply=response(frame);
+                if("kura.network.fence".equals(frame.get("method").getAsString()) || "kura.network.owner".equals(frame.get("method").getAsString())) {
+                    var writer=this.networkWriter;if(writer==null){return error(frame,"UNSUPPORTED");}
+                    writer.requireAgentQuiescent();
+                    boolean owner="kura.network.owner".equals(frame.get("method").getAsString());
+                    var roles=owner?NetworkRolesCommand.owner(revisions):NetworkRolesCommand.read(revisions);
+                    writer.requireAgentQuiescent();
+                    if(this.networkWriter!=writer || this.revisions!=revisions){return error(frame,"CONFLICT");}
+                    if(owner){reply.add("result",roles);}
+                    else {var result=new JsonObject();result.addProperty("schemaVersion",1);result.addProperty("fenced",true);result.add("roles",roles);reply.add("result",result);}
+                } else {reply.add("result",NetworkRolesCommand.read(revisions));}
+                return reply;
+            }
+            catch(org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected e){return error(frame,e.getReason().name());}
+            catch(IllegalArgumentException e){return error(frame,"CONFLICT");}
+            catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+        }
         JsonObject reply = response(frame);
         ConfigurationService service = this.configuration;
         if (service == null) { return error(frame, "KURA_UNAVAILABLE"); }
         try {
             JsonArray values = new JsonArray();
             switch (frame.get("method").getAsString()) {
+                case "kura.network.startup.profile": {
+                    if(!this.ordinaryVerification){return error(frame,"FORBIDDEN");}
+                    if(!frame.has("params") || !frame.get("params").isJsonObject()){return error(frame,"INVALID_ARGUMENT");}
+                    try {reply.add("result",ordinaryProbe().association(frame.getAsJsonObject("params")));}
+                    catch(IllegalArgumentException e){return error(frame,"INVALID_ARGUMENT");}
+                    catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+                    return reply;
+                }
                 case "kura.ordinary.verify": {
                     if(!this.ordinaryVerification){return error(frame,"FORBIDDEN");}
                     if(!frame.has("params") || !frame.get("params").isJsonObject()){return error(frame,"INVALID_ARGUMENT");}

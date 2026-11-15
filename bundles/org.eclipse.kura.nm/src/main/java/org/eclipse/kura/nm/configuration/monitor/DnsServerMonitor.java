@@ -113,7 +113,8 @@ public class DnsServerMonitor {
         this.networkProperties = null;
     }
 
-    private void monitorDnsServerStatus() {
+    private void monitorDnsServerStatus() {org.eclipse.kura.nm.NetworkOwnership.runLegacy(this::monitorDnsServerStatusLegacy);}
+    private void monitorDnsServerStatusLegacy() {
 
         logger.debug("DnsMonitor task start");
 

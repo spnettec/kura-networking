@@ -61,7 +61,8 @@ import org.osgi.service.event.EventAdmin;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
+public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org.eclipse.kura.net.transaction.NetworkWriterStateService,
+        org.eclipse.kura.net.transaction.NetworkConfigurationMetadataService {
 
     private static final Logger logger = LoggerFactory.getLogger(NMConfigurationServiceImpl.class);
 
@@ -213,7 +214,30 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
         logger.info("Deactivate NetworkConfigurationService... Done.");
     }
 
+    @Override public java.util.List<org.eclipse.kura.net.transaction.NetworkWriterStateService.LegacyFirewallFamily> observeLegacyFirewall() throws KuraException {
+        try {
+            return org.eclipse.kura.nm.NetworkOwnership.observeLegacyState(()->FirewallOwnership.observeLegacyState(()->java.util.List.of(
+                    org.eclipse.kura.linux.net.iptables.LinuxFirewall.observeExistingModel(),
+                    org.eclipse.kura.linux.net.iptables.LinuxFirewallIPv6.observeExistingModel())));
+        } catch(org.eclipse.kura.nm.NetworkOwnership.Refused | FirewallOwnership.Refused e){
+            throw new KuraException(KuraErrorCode.CONFIGURATION_ERROR,e.getMessage(),e);
+        }
+    }
+
+    @Override public void requireAgentQuiescent() throws KuraException {
+        // Do not hold the component monitor while draining backend callbacks.
+        try {
+            org.eclipse.kura.nm.NetworkOwnership.requireAgentQuiescent();
+            FirewallOwnership.requireAgentQuiescent();
+        } catch(org.eclipse.kura.nm.NetworkOwnership.Refused | FirewallOwnership.Refused e){
+            throw new KuraException(KuraErrorCode.CONFIGURATION_ERROR,e.getMessage(),e);
+        }
+    }
     public synchronized void update(Map<String, Object> receivedProperties) {
+        try(var lease=org.eclipse.kura.nm.NetworkOwnership.enterLegacy()){updateLegacy(receivedProperties);}
+        catch(org.eclipse.kura.nm.NetworkOwnership.Refused e){logger.warn("Network update refused: {}",e.getMessage());}
+    }
+    private void updateLegacy(Map<String, Object> receivedProperties) {
         logger.info("Update NetworkConfigurationService...");
         if (receivedProperties == null) {
             logger.debug("Received null properties...");
@@ -420,6 +444,15 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
         ((org.eclipse.kura.core.configuration.ComponentConfigurationImpl) configuration).setLogicalPasswords(false);
         return configuration;
 
+    }
+    @Override
+    public ComponentConfiguration describeConfirmedConfiguration(Map<String,Object> properties) throws KuraException {
+        Map<String,Object> detached=new HashMap<>(properties);
+        var configuration=new org.eclipse.kura.core.configuration.ComponentConfigurationImpl(
+            NetworkConfigurationServiceCommon.PID,
+            NetworkConfigurationServiceCommon.getDefinition(detached,Optional.empty()),detached);
+        configuration.setLogicalPasswords(true);
+        return configuration;
     }
 
     private void mergeNetworkConfigurationProperties(final Map<String, Object> source, final Map<String, Object> dest) {

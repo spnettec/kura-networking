@@ -153,4 +153,21 @@ class KuraFirewallCandidateTest {
                     () -> KuraFirewallCandidate.encode(config, CLOSED, new FirewallConfiguration(), CLOSED));
         }
     }
+    @Test void exactV4OutputPoliciesRoundTripWithoutChangingHistoricalV3() throws Exception {
+        JsonObject old=completeCandidate();JsonObject exact=old.deepCopy();exact.addProperty("schemaVersion",4);
+        exact.getAsJsonObject("ipv4").addProperty("outputPolicy","drop");exact.getAsJsonObject("ipv6").addProperty("outputPolicy","accept");
+        assertEquals(exact,KuraFirewallCandidate.decode(exact).toJson());
+        assertEquals(old,KuraFirewallCandidate.decode(old).toJson());assertFalse(old.getAsJsonObject("ipv4").has("outputPolicy"));
+        for(String defect:java.util.List.of("missing4","missing6","legacy","null","expression")) {
+            JsonObject changed=exact.deepCopy();switch(defect) {
+                case "missing4":changed.getAsJsonObject("ipv4").remove("outputPolicy");break;
+                case "missing6":changed.getAsJsonObject("ipv6").remove("outputPolicy");break;
+                case "legacy":changed.addProperty("schemaVersion",3);break;
+                case "null":changed.getAsJsonObject("ipv4").add("outputPolicy",com.google.gson.JsonNull.INSTANCE);break;
+                default:changed.getAsJsonObject("ipv6").addProperty("expression","accept");
+            }
+            assertThrows(IllegalArgumentException.class,()->KuraFirewallCandidate.decode(changed),defect);
+        }
+    }
+
 }

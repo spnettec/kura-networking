@@ -30,4 +30,5 @@
    </service>
    <reference bind="setEventAdmin" cardinality="1..1" interface="org.osgi.service.event.EventAdmin" name="EventAdmin" policy="static"/>
    <reference bind="setExecutorService" cardinality="1..1" interface="org.eclipse.kura.executor.PrivilegedExecutorService" name="PrivilegedExecutorService" policy="static"/>
+   <reference name="osgi.ds.satisfying.condition" interface="org.osgi.service.condition.Condition" cardinality="1..1" policy="dynamic" target="(osgi.condition.id=org.eclipse.kura.firewall.profile.legacy)"/>
 </scr:component>

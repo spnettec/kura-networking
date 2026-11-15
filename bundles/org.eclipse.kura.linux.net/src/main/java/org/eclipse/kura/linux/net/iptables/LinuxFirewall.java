@@ -34,7 +34,7 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
 
     private static final Logger logger = LoggerFactory.getLogger(LinuxFirewall.class);
 
-    private static LinuxFirewall linuxFirewall;
+    private static volatile LinuxFirewall linuxFirewall;
     private static final String IP_FORWARD_FILE_NAME = "/proc/sys/net/ipv4/ip_forward";
 
     // The LinuxFirewall is a singleton, since at the creation of the object
@@ -49,6 +49,15 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
             linuxFirewall.setExecutorService(executorService);
         }
         return linuxFirewall;
+    }
+
+    /** Observe the already initialized singleton;never call getInstance from this read. */
+    public static org.eclipse.kura.net.transaction.NetworkWriterStateService.LegacyFirewallFamily observeExistingModel() {
+        var selected=linuxFirewall;
+        if(selected==null)throw new UnsupportedOperationException("UNSUPPORTED: original legacy ipv4 model is absent");
+        var result=selected.observeModel("ipv4");
+        if(selected!=linuxFirewall)throw new IllegalStateException("CONFLICT: original legacy model instance changed");
+        return result;
     }
 
     private LinuxFirewall(CommandExecutorService executorService) {

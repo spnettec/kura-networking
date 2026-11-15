@@ -65,7 +65,8 @@ public class DhcpServerMonitor {
         this.dhcpServerInterfaceConfiguration.clear();
     }
 
-    public void disable(String interfaceName) {
+    public void disable(String interfaceName) {org.eclipse.kura.nm.NetworkOwnership.runLegacy(()->disableLegacy(interfaceName));}
+    private void disableLegacy(String interfaceName) {
         try {
             if (this.dhcpServerManager.isRunning(interfaceName)) {
                 stopDhcpServer(interfaceName);
@@ -75,7 +76,8 @@ public class DhcpServerMonitor {
         }
     }
 
-    private void monitor() {
+    private void monitor() {org.eclipse.kura.nm.NetworkOwnership.runLegacy(this::monitorLegacy);}
+    private void monitorLegacy() {
         this.dhcpServerInterfaceConfiguration.entrySet().forEach(entry -> {
             String interfaceName = entry.getKey();
             boolean enable = entry.getValue();

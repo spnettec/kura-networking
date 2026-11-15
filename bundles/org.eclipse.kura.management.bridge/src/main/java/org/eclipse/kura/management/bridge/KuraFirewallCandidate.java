@@ -37,11 +37,17 @@ public final class KuraFirewallCandidate {
     public static final class FamilyPolicy {
         private final Policy input;
         private final Policy forward;
+        private final Policy output;
         private final boolean allowIcmp;
 
         public FamilyPolicy(Policy input, Policy forward, boolean allowIcmp) {
+            this(input, forward, null, allowIcmp);
+        }
+
+        public FamilyPolicy(Policy input, Policy forward, Policy output, boolean allowIcmp) {
             this.input = Objects.requireNonNull(input);
             this.forward = Objects.requireNonNull(forward);
+            this.output = output;
             this.allowIcmp = allowIcmp;
         }
 
@@ -49,6 +55,7 @@ public final class KuraFirewallCandidate {
             JsonObject value = new JsonObject();
             value.addProperty("inputPolicy", this.input.name());
             value.addProperty("forwardPolicy", this.forward.name());
+            if (this.output != null) { value.addProperty("outputPolicy", this.output.name()); }
             value.addProperty("allowIcmp", this.allowIcmp);
             return value;
         }
@@ -62,7 +69,9 @@ public final class KuraFirewallCandidate {
             FirewallConfiguration ipv6, FamilyPolicy policy6) {
         Objects.requireNonNull(ipv4); Objects.requireNonNull(ipv6);
         JsonObject value = new JsonObject();
-        value.addProperty("schemaVersion", 3);
+        Objects.requireNonNull(policy4); Objects.requireNonNull(policy6);
+        require((policy4.output == null) == (policy6.output == null), "mixed firewall family policy versions");
+        value.addProperty("schemaVersion", policy4.output == null ? 3 : 4);
         value.add("ipv4", Objects.requireNonNull(policy4).json());
         value.add("ipv6", Objects.requireNonNull(policy6).json());
         JsonArray input = new JsonArray(); JsonArray forwards = new JsonArray(); JsonArray nat = new JsonArray();
@@ -97,8 +106,9 @@ public final class KuraFirewallCandidate {
 
     private static Snapshot decodeChecked(JsonObject value) throws UnknownHostException {
         keys(value, Set.of("schemaVersion", "ipv4", "ipv6", "input", "portForward", "nat"), Set.of());
-        require(integer(value, "schemaVersion") == 3, "firewall schema version");
-        Snapshot result = new Snapshot(policy(object(value.get("ipv4"))), policy(object(value.get("ipv6"))));
+        int version = integer(value, "schemaVersion");
+        require(version == 3 || version == 4, "firewall schema version");
+        Snapshot result = new Snapshot(policy(object(value.get("ipv4")), version), policy(object(value.get("ipv6")), version));
         for (JsonElement item : array(value, "input")) {
             JsonObject row = object(item);
             keys(row, Set.of("family", "protocol", "ports"),
@@ -145,10 +155,12 @@ public final class KuraFirewallCandidate {
         return result;
     }
 
-    private static FamilyPolicy policy(JsonObject value) {
-        keys(value, Set.of("inputPolicy", "forwardPolicy", "allowIcmp"), Set.of());
+    private static FamilyPolicy policy(JsonObject value, int version) {
+        keys(value, version == 4 ? Set.of("inputPolicy", "forwardPolicy", "outputPolicy", "allowIcmp")
+                : Set.of("inputPolicy", "forwardPolicy", "allowIcmp"), Set.of());
         return new FamilyPolicy(Policy.valueOf(text(value, "inputPolicy")),
-                Policy.valueOf(text(value, "forwardPolicy")), bool(value, "allowIcmp"));
+                Policy.valueOf(text(value, "forwardPolicy")), version == 4 ? Policy.valueOf(text(value, "outputPolicy")) : null,
+                bool(value, "allowIcmp"));
     }
 
     private static <U extends IPAddress, T extends FirewallOpenPortConfigIP.FirewallOpenPortConfigIPBuilder<U, T>>

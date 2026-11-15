@@ -43,6 +43,28 @@ public class NetworkConfigurationServiceCommonTest {
     private Map<String, Object> returnedProperties = new HashMap<>();
 
     @Test
+    public void dualStackMetadataHasUniqueIdsAndFamilySpecificStatusDefaults() throws KuraException {
+        givenFullProperties();
+        whenTocdIsRetrieved();
+
+        Map<String, AD> byId = new HashMap<>();
+        for (AD attribute : this.ads) {
+            assertFalse(byId.containsKey(attribute.getId()), "Duplicate metadata ID: " + attribute.getId());
+            byId.put(attribute.getId(), attribute);
+        }
+
+        for (String iface : List.of("enp5s0", "eno1", "wlp1s0", "1-4", "ens5s0.101", "lo")) {
+            for (String family : List.of("4", "6")) {
+                String id = "net.interface." + iface + ".config.ip" + family + ".status";
+                AD status = byId.get(id);
+                assertNotNull(status, "Missing status metadata: " + id);
+                assertEquals(Scalar.STRING, status.getType());
+                assertEquals("netIPv" + family + "StatusDisabled", status.getDefault());
+            }
+        }
+    }
+
+    @Test
     public void componentDefinitionShouldHaveBasicPropertiesTest() throws KuraException {
         givenPropertiesWithoutInterfaces();
         whenTocdIsRetrieved();

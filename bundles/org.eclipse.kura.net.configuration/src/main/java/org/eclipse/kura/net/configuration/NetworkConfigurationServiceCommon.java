@@ -440,7 +440,7 @@ public class NetworkConfigurationServiceCommon {
                 NetworkConfigurationPropertyNames.CONFIG_IPV6_GATEWAY, Tscalar.STRING).build());
         tocd.addAD(builder(String.format(PREFIX + "%s.config.ip6.mtu", ifaceName),
                 NetworkConfigurationPropertyNames.CONFIG_IPV6_MTU, Tscalar.INTEGER).build());
-        addIp4StatusDefinition(tocd, ifaceName);
+        addIp6StatusDefinition(tocd, ifaceName);
 
     }
 

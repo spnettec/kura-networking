@@ -9,13 +9,22 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
+import static org.mockito.ArgumentMatchers.any;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.executor.Command;
+import org.eclipse.kura.executor.CommandStatus;
 import org.eclipse.kura.net.IP4Address;
 import org.eclipse.kura.net.IPAddress;
 import org.junit.jupiter.api.AfterEach;
@@ -141,5 +150,47 @@ class FirewallOwnershipTest {
         assertFalse(firewall.allowIcmp);
         assertFalse(Files.exists(this.home.resolve("forwarding")));
         verifyNoInteractions(configMock);
+    }
+
+    @Test
+    void providerSelectionSuppressesWritesButCannotAttestADurableFirewallFence() throws Exception {
+        System.setProperty(FirewallOwnership.PROVIDER_PROPERTY, "agent");
+        assertThrows(FirewallOwnership.Refused.class, FirewallOwnership::enterLegacy);
+        assertThrows(FirewallOwnership.Refused.class, FirewallOwnership::requireAgentQuiescent);
+        Path marker = Files.createDirectories(this.home.resolve("framework")).resolve(FirewallOwnership.OWNER_MARKER);
+        Files.createSymbolicLink(marker, this.home.resolve("absent-agent"));
+        FirewallOwnership.requireAgentQuiescent();
+        assertTrue(Files.isSymbolicLink(marker));
+    }
+
+    @Test
+    void quiescenceWaitsForAnActualCommandAndRefusesEveryNewLegacyDispatch() throws Exception {
+        CommandExecutorService executor = mock(CommandExecutorService.class);
+        CommandStatus status = mock(CommandStatus.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
+        when(status.getExitStatus().isSuccessful()).thenReturn(true);
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        when(executor.execute(any(Command.class))).thenAnswer(invocation -> {
+            entered.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return status;
+        });
+        IptablesConfig config = new IptablesConfig(executor);
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            var pending = worker.submit(() -> config.save(this.home.resolve("private-save-target").toString()));
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            Path marker = Files.createDirectories(this.home.resolve("framework")).resolve(FirewallOwnership.OWNER_MARKER);
+            Files.writeString(marker, "retained test fence");
+            assertThrows(FirewallOwnership.Refused.class, FirewallOwnership::requireAgentQuiescent);
+            assertThrows(FirewallOwnership.Refused.class, config::save);
+            release.countDown();
+            pending.get(2, TimeUnit.SECONDS);
+            FirewallOwnership.requireAgentQuiescent();
+            assertEquals("retained test fence", Files.readString(marker));
+            verify(executor, times(1)).execute(any(Command.class));
+            assertFalse(Files.exists(this.home.resolve("private-save-target")));
+        } finally {
+            release.countDown();worker.shutdownNow();assertTrue(worker.awaitTermination(2, TimeUnit.SECONDS));
+        }
     }
 }

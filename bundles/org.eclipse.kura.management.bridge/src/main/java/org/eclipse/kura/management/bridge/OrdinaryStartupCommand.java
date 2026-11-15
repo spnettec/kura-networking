@@ -21,6 +21,12 @@ import org.osgi.framework.startlevel.FrameworkStartLevel;
 final class OrdinaryStartupCommand implements AutoCloseable {
     private final BundleContext context;
     private final String profileId;
+    interface RuntimeView {
+        long pid();
+        List<String> arguments();
+        String recoveryRequest();
+    }
+    private final RuntimeView runtime;
     private final String instanceId = UUID.randomUUID().toString();
     private final ThreadPoolExecutor checks = new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(1), task->{Thread t=new Thread(task,"ordinary-startup-health");t.setDaemon(true);return t;});
@@ -29,7 +35,39 @@ final class OrdinaryStartupCommand implements AutoCloseable {
             List<RecoveryVerificationService.ComponentState> components,List<ProviderState> providers,List<RecoveryVerificationService.CheckState> checks) { }
     private record ProviderState(String id,boolean available,boolean unique) { }
 
-    OrdinaryStartupCommand(BundleContext context,String profileId) {this.context=context;this.profileId=profileId;}
+    OrdinaryStartupCommand(BundleContext context,String profileId) {
+        this(context,profileId,new RuntimeView(){
+            public long pid(){return ProcessHandle.current().pid();}
+            public List<String> arguments(){return java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments();}
+            public String recoveryRequest(){return System.getProperty("kura.recovery.request");}
+        });
+    }
+    OrdinaryStartupCommand(BundleContext context,String profileId,RuntimeView runtime) {
+        this.context=context;this.profileId=profileId;this.runtime=runtime;
+    }
+    private record Association(int schemaVersion,String operationId,String planSha256,String nonce,String observerInstanceId,
+            String profileId,long processId,int frameworkStartLevel,boolean ordinaryLoad) { }
+
+    /** Read JVM/unit association only. No CM reads or business/provider callbacks. */
+    JsonObject association(JsonObject params) {
+        if(!params.keySet().equals(Set.of("operationId","planSha256","nonce"))){throw new IllegalArgumentException();}
+        String operation=text(params,"operationId"),plan=text(params,"planSha256"),nonce=text(params,"nonce");
+        var id=UUID.fromString(operation);
+        if(id.equals(new UUID(0,0)) || !id.toString().equals(operation) || !plan.matches("[0-9a-f]{64}")
+                || !nonce.matches("[0-9a-f]{64}")){throw new IllegalArgumentException();}
+        if(this.context==null || !this.profileId.matches("profile-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {throw new IllegalStateException();}
+        var args=this.runtime.arguments();
+        String profile="-Dkura.management.ordinary.profile.id=",enabled="-Dkura.management.ordinary.verification.enabled=";
+        if(args.stream().filter(arg->arg.startsWith(profile)).count()!=1 || !args.contains(profile+this.profileId)
+                || args.stream().filter(arg->arg.startsWith(enabled)).count()!=1 || !args.contains(enabled+"true")) {
+            throw new IllegalStateException();
+        }
+        long pid=this.runtime.pid();
+        if(pid<=0 || pid>Integer.MAX_VALUE){throw new IllegalStateException();}
+        int level=this.context.getBundle(0).adapt(FrameworkStartLevel.class).getStartLevel();
+        boolean ordinary=this.runtime.recoveryRequest()==null && args.stream().noneMatch(arg->arg.startsWith("-Dkura.recovery.request"));
+        return new Gson().toJsonTree(new Association(1,operation,plan,nonce,this.instanceId,this.profileId,pid,level,ordinary)).getAsJsonObject();
+    }
 
     JsonObject read(ConfigurationService configuration,JsonObject params) throws Exception {
         if(!params.keySet().equals(Set.of("handoffId","profileId","nonce","snapshotSha256","componentPids","checkIds"))) {throw new IllegalArgumentException();}

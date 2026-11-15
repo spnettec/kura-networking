@@ -16,9 +16,12 @@
 <scr:component xmlns:scr="http://www.osgi.org/xmlns/scr/v1.1.0" activate="activate" configuration-policy="optional" deactivate="deactivate" immediate="true" modified="update" name="org.eclipse.kura.net.admin.NetworkConfigurationService">
    <implementation class="org.eclipse.kura.nm.configuration.NMConfigurationServiceImpl"/>
    <property name="service.pid" value="org.eclipse.kura.net.admin.NetworkConfigurationService"/>
+   <property name="kura.service.pid" value="org.eclipse.kura.net.admin.NetworkConfigurationService"/>
    <reference bind="setNetworkService" cardinality="1..1" interface="org.eclipse.kura.net.NetworkService" name="NetworkService" policy="static" unbind="unsetNetworkService"/>
    <service>
       <provide interface="org.eclipse.kura.configuration.SelfConfiguringComponent"/>
+      <provide interface="org.eclipse.kura.net.transaction.NetworkWriterStateService"/>
+      <provide interface="org.eclipse.kura.net.transaction.NetworkConfigurationMetadataService"/>
    </service>
    <reference bind="setEventAdmin" cardinality="1..1" interface="org.osgi.service.event.EventAdmin" name="EventAdmin" policy="static" unbind="unsetEventAdmin"/>
    <reference bind="setExecutorService" cardinality="1..1" interface="org.eclipse.kura.executor.PrivilegedExecutorService" name="PrivilegedExecutorService" policy="static" unbind="unsetExecutorService"/>

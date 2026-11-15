@@ -180,9 +180,7 @@ public class NATRule {
 
     public NatPostroutingChainRule getNatPostroutingChainRule() {
         NatPostroutingChainRule ret;
-        if (this.protocol == null) {
-            ret = new NatPostroutingChainRule(this.destinationInterface, this.masquerade, this.type);
-        } else {
+        {
             try {
                 ret = new NatPostroutingChainRule(this.destinationInterface, this.protocol, this.destination,
                         this.source, this.masquerade, this.type);
@@ -223,6 +221,7 @@ public class NATRule {
         result = prime * result + (this.destination == null ? 0 : this.destination.hashCode());
         result = prime * result + (this.protocol == null ? 0 : this.protocol.hashCode());
         result = prime * result + (this.masquerade ? 1277 : 1279);
+        result = prime * result + effectiveType().hashCode();
 
         return result;
     }
@@ -237,8 +236,11 @@ public class NATRule {
         return compareObjects(this.sourceInterface, other.sourceInterface)
                 && compareObjects(this.destinationInterface, other.destinationInterface)
                 && this.masquerade == other.masquerade && compareObjects(this.protocol, other.protocol)
-                && compareObjects(this.source, other.source) && compareObjects(this.destination, other.destination);
+                && compareObjects(this.source, other.source) && compareObjects(this.destination, other.destination)
+                && effectiveType() == other.effectiveType();
     }
+
+    private RuleType effectiveType() { return this.type == null ? RuleType.GENERIC : this.type; }
 
     private boolean compareObjects(Object obj1, Object obj2) {
         if (obj1 != null) {

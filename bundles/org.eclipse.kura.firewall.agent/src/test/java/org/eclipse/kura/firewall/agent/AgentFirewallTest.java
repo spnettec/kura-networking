@@ -10,6 +10,7 @@ import org.eclipse.kura.configuration.ExternalConfigurationHandler.ChangeSource;
 import org.eclipse.kura.management.bridge.*;
 import org.eclipse.kura.net.firewall.*;
 import org.eclipse.kura.net.firewall.transaction.*;
+import org.eclipse.kura.net.transaction.NetworkWriterStateService;
 import org.osgi.framework.*;
 import com.google.gson.*;
 
@@ -28,6 +29,57 @@ class AgentFirewallTest {
     }
     Map<String,Object> change() { return Map.of("ownerKey","b".repeat(64),"expectedRevision",9007199254740993L,
         "sourceDigest","a".repeat(64),"confirmSeconds",60,"candidate",FirewallValues.map(candidate)); }
+    private BundleContext coexistingProfile(NetworkWriterStateService writer) throws Exception {
+        BundleContext context=mock(BundleContext.class);Bundle old=mock(Bundle.class),nm=mock(Bundle.class);
+        when(old.getSymbolicName()).thenReturn("org.eclipse.kura.net.admin.firewall");when(old.getState()).thenReturn(Bundle.ACTIVE);
+        when(nm.getSymbolicName()).thenReturn("org.eclipse.kura.nm");when(nm.getState()).thenReturn(Bundle.ACTIVE);
+        when(context.getBundles()).thenReturn(new Bundle[]{old,nm});
+        when(context.getProperty("kura.firewall.provider")).thenReturn("agent");
+        when(context.getProperty("kura.configuration.external.pids")).thenReturn(FirewallConfigurationService.PID+","+FirewallConfigurationServiceIPv6.PID);
+        @SuppressWarnings("unchecked") ServiceReference<NetworkWriterStateService> reference=mock(ServiceReference.class);
+        when(reference.getBundle()).thenReturn(nm);when(context.getServiceReferences(NetworkWriterStateService.class,null)).thenReturn(List.of(reference));
+        when(context.getService(reference)).thenReturn(writer);return context;
+    }
+    @Test void installedLegacyBundleCanRemainWhenBothWritersAreDurablyDrainedAndNoLegacyFacadeIsRegistered() throws Exception {
+        NetworkWriterStateService writer=mock(NetworkWriterStateService.class);BundleContext context=coexistingProfile(writer);
+        assertDoesNotThrow(()->provider.activate(context));
+        verify(writer).requireAgentQuiescent();verifyNoInteractions(agent);
+    }
+    @Test void propertySelectionAndInstalledBundlesNeverSubstituteForDrainOrAUniqueObserver() throws Exception {
+        NetworkWriterStateService writer=mock(NetworkWriterStateService.class);BundleContext context=coexistingProfile(writer);
+        doThrow(new org.eclipse.kura.KuraException(org.eclipse.kura.KuraErrorCode.CONFIGURATION_ERROR,"not drained")).when(writer).requireAgentQuiescent();
+        assertThrows(IllegalStateException.class,()->provider.activate(context));verifyNoInteractions(agent);
+        reset(writer);when(context.getServiceReferences(NetworkWriterStateService.class,null)).thenReturn(List.of());
+        assertThrows(IllegalStateException.class,()->provider.activate(context));verifyNoInteractions(agent);
+    }
+    @Test void registeredLegacyOrForeignFacadeIsRefusedEvenAfterDrain() throws Exception {
+        for(boolean ipv6:List.of(false,true)) {
+            NetworkWriterStateService writer=mock(NetworkWriterStateService.class);BundleContext context=coexistingProfile(writer);
+            Bundle old=context.getBundles()[0];
+            if(ipv6) {
+                @SuppressWarnings("unchecked") ServiceReference<FirewallConfigurationServiceIPv6> ref=mock(ServiceReference.class);
+                when(ref.getBundle()).thenReturn(old);when(context.getServiceReferences(FirewallConfigurationServiceIPv6.class,null)).thenReturn(List.of(ref));
+            }else {
+                @SuppressWarnings("unchecked") ServiceReference<FirewallConfigurationService> ref=mock(ServiceReference.class);
+                when(ref.getBundle()).thenReturn(old);when(context.getServiceReferences(FirewallConfigurationService.class,null)).thenReturn(List.of(ref));
+            }
+            assertThrows(IllegalStateException.class,()->provider.activate(context));verifyNoInteractions(agent);
+        }
+    }
+    @Test void observerReplacementDuringDrainAndLostBindingsRefuseFurtherAgentCalls() throws Exception {
+        NetworkWriterStateService writer=mock(NetworkWriterStateService.class);BundleContext context=coexistingProfile(writer);
+        var before=context.getServiceReferences(NetworkWriterStateService.class,null).iterator().next();
+        @SuppressWarnings("unchecked") ServiceReference<NetworkWriterStateService> replacement=mock(ServiceReference.class);
+        when(context.getServiceReferences(NetworkWriterStateService.class,null)).thenReturn(List.of(before),List.of(replacement));
+        assertThrows(IllegalStateException.class,()->provider.activate(context));verify(context).ungetService(before);verifyNoInteractions(agent);
+        BundleContext later=coexistingProfile(writer);provider.activate(later);provider.deactivate();
+        assertEquals("CONFLICT",assertThrows(FirewallTransactionException.class,()->provider.getFirewallView()).getCode());verifyNoInteractions(agent);
+    }
+    @Test void coexistenceIsRecheckedBeforeEveryReadWithoutCallingAgentOnFailedDrain() throws Exception {
+        NetworkWriterStateService writer=mock(NetworkWriterStateService.class);BundleContext context=coexistingProfile(writer);provider.activate(context);
+        doThrow(new org.eclipse.kura.KuraException(org.eclipse.kura.KuraErrorCode.CONFIGURATION_ERROR,"fence lost")).when(writer).requireAgentQuiescent();
+        assertEquals("CONFLICT",assertThrows(FirewallTransactionException.class,()->provider.getFirewallView()).getCode());verifyNoInteractions(agent);
+    }
     @Test void completeNullableKuraCandidateSurvivesJdkMapBoundary() throws Exception {
         JsonObject full=JsonParser.parseString(new String(getClass().getResourceAsStream("/full-candidate.json").readAllBytes(),StandardCharsets.UTF_8)).getAsJsonObject();
         Gson gson=new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.BIG_DECIMAL).create();
@@ -117,4 +169,12 @@ class AgentFirewallTest {
         assertEquals("CONFLICT",assertThrows(FirewallTransactionException.class,()->provider.confirmFirewallChange("id","b".repeat(64),"token")).getCode());
         verify(agent,times(1)).request(anyString(),eq("firewall.kura.confirm"),any());
     }
+    @Test void exactOutputPolicyAppearsInBothCoreConfirmedPropertyViewsAndCannotBeSilentlyEdited() throws Exception {
+        candidate.addProperty("schemaVersion",4);candidate.getAsJsonObject("ipv4").addProperty("outputPolicy","drop");candidate.getAsJsonObject("ipv6").addProperty("outputPolicy","accept");view.add("candidate",candidate);
+        Map<String,Object> four=provider.getConfirmedConfiguration().getConfigurationProperties();assertEquals("drop",four.get("firewall.output.policy"));
+        AgentFirewallIPv6 six=new AgentFirewallIPv6();six.setLocalAgentService(agent);Map<String,Object> other=six.getConfirmedConfiguration().getConfigurationProperties();assertEquals("accept",other.get("firewall.ipv6.output.policy"));assertFalse(other.containsKey("firewall.output.policy"));
+        provider.validateConfiguration(four,ChangeSource.CONFIGURATION_UPDATE);four.put("firewall.output.policy","accept");assertThrows(KuraException.class,()->provider.validateConfiguration(four,ChangeSource.CONFIGURATION_UPDATE));
+        verify(agent,never()).request(anyString(),eq("firewall.kura.prepare"),any());
+    }
+
 }

@@ -376,6 +376,9 @@ public class NMDbusConnector {
     }
 
     public synchronized void apply(Map<String, Object> networkConfiguration) throws DBusException {
+        try(var lease=NetworkOwnership.enterLegacy()){applyLegacy(networkConfiguration);}
+    }
+    private synchronized void applyLegacy(Map<String, Object> networkConfiguration) throws DBusException {
         logger.debug("Apply networkConfiguration");
         try {
             configurationEnforcementDisable();
@@ -389,6 +392,9 @@ public class NMDbusConnector {
     }
 
     public synchronized void apply() throws DBusException {
+        try(var lease=NetworkOwnership.enterLegacy()){applyLegacy();}
+    }
+    private synchronized void applyLegacy() throws DBusException {
         logger.debug("Apply cached networkConfiguration");
         if (Objects.isNull(this.cachedConfiguration)) {
             logger.warn("No cached network configuration found.");
@@ -404,6 +410,9 @@ public class NMDbusConnector {
     }
 
     public synchronized void apply(String deviceId) throws DBusException {
+        try(var lease=NetworkOwnership.enterLegacy()){applyLegacy(deviceId);}
+    }
+    private synchronized void applyLegacy(String deviceId) throws DBusException {
         logger.debug("Apply cached networkConfiguration for device {}", deviceId);
         if (Objects.isNull(deviceId) || deviceId.isEmpty()) {
             throw new IllegalArgumentException("DeviceId cannot be null or empty.");
@@ -731,7 +740,10 @@ public class NMDbusConnector {
         }
     }
 
-    public void disconnect(Optional<Device> optDevice, String deviceId) throws DBusException {
+    public synchronized void disconnect(Optional<Device> optDevice, String deviceId) throws DBusException {
+        try(var lease=NetworkOwnership.enterLegacy()){disconnectLegacy(optDevice,deviceId);}
+    }
+    private void disconnectLegacy(Optional<Device> optDevice, String deviceId) throws DBusException {
         if (!optDevice.isPresent()) {
             logger.warn("Can't disable missing device {}", deviceId);
             return;
@@ -748,6 +760,7 @@ public class NMDbusConnector {
     }
 
     private void configurationEnforcementEnable() throws DBusException {
+        if(NetworkOwnership.isAgentOwned()){return;}
         if (Objects.isNull(this.configurationEnforcementHandler)) {
             this.configurationEnforcementHandler = new NMConfigurationEnforcementHandler(this);
         }

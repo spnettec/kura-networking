@@ -316,7 +316,7 @@ kura_install() {
 
     setup_network_manager
 
-    bash "${BASE_DIR}/${KURA_SYMLINK}/kura-networking-install/customize-installation.sh" "install" true
+    bash "${BASE_DIR}/${KURA_SYMLINK}/kura-networking-install/customize-installation.sh" true
 
     setup_web_ui_kura_properties
 

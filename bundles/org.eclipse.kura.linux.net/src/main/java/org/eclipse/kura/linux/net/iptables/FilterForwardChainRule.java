@@ -156,7 +156,10 @@ public class FilterForwardChainRule {
         sb.append(" -o ").append(this.outputInterface);
         if (this.protocol != null) {
             sb.append(" -p ").append(this.protocol);
-            sb.append(" -m ").append(this.protocol);
+            if (!"all".equals(this.protocol) && !this.protocol.matches("[0-9]+")
+                    && !"icmp".equals(this.protocol) && !"ipv6-icmp".equals(this.protocol)) {
+                sb.append(" -m ").append(this.protocol);
+            }
         }
         if (this.permittedMacAddress != null) {
             sb.append(" -m mac --mac-source ").append(this.permittedMacAddress);

@@ -106,6 +106,24 @@ public class NMConfigurationServiceImplTest {
     private KeystoreService keystoreService = mock(KeystoreService.class);
 
     @Test
+    void persistentNetworkOwnerRefusesOrdinaryLegacyWritesBeforeCacheOrMonitorChanges() throws Exception {
+        String previous=System.getProperty("kura.home");
+        java.nio.file.Path home=java.nio.file.Files.createTempDirectory("nm-owner-guard-");
+        try {
+            System.setProperty("kura.home",home.toString());
+            givenNetworkConfigurationService();this.properties.putAll(natProperties(false));whenServiceIsActivated();
+            Map<String,Object> original=new HashMap<>(this.networkConfigurationService.getConfiguration().getConfigurationProperties());
+            this.posted.set(false);Mockito.clearInvocations(this.nmDbusConnector,this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
+            java.nio.file.Files.createDirectories(home.resolve("framework"));java.nio.file.Files.writeString(home.resolve("framework/network-owner-agent"),"explicit-fixture-owner");
+            Map<String,Object> proposal=natProperties(false);proposal.put("net.interface.lan0.config.ip4.address","192.0.2.40");
+            this.networkConfigurationService.update(proposal);
+            Mockito.verify(this.nmDbusConnector,Mockito.never()).asyncApply(any());
+            Mockito.verifyNoInteractions(this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
+            assertEquals(original,this.networkConfigurationService.getConfiguration().getConfigurationProperties());assertFalse(this.posted.get());
+        } finally {if(previous==null)System.clearProperty("kura.home");else System.setProperty("kura.home",previous);}
+    }
+
+    @Test
     void agentNatAdditionIsRejectedBeforeNetworkWriteOrMonitorChanges() throws KuraException {
         assertAgentNatUpdateRejectedBeforeEffects(false, true);
     }

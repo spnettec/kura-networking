@@ -77,7 +77,8 @@ public class ModemTaskScheduler {
         this.connectionHandler = this.scheduler.schedule(() -> tryConnection(1), 0, TimeUnit.SECONDS);
     }
 
-    private void tryConnection(int attemptNumber) {
+    private void tryConnection(int attemptNumber) {NetworkOwnership.runLegacy(()->tryConnectionLegacy(attemptNumber));}
+    private void tryConnectionLegacy(int attemptNumber) {
         try {
             logger.debug("Connection attempt {} for modem {} with path {} ...", attemptNumber, this.deviceId,
                     this.device.getObjectPath());
@@ -122,7 +123,8 @@ public class ModemTaskScheduler {
         this.resetHandler = this.scheduler.schedule(this::resetModem, this.resetDelayMinutes, TimeUnit.MINUTES);
     }
 
-    private void resetModem() {
+    private void resetModem() {NetworkOwnership.runLegacy(this::resetModemLegacy);}
+    private void resetModemLegacy() {
         try {
             if (!isModemConnectedAndConnectionActivated()) {
                 if (this.connectionHandler != null) {

@@ -24,6 +24,15 @@ final class RemoteManagementAdapter implements RemoteManagementService {
     @Override public Map<String,String> getEnrollmentStatus() throws Failure {
         return call("remote.enrollment-status",new JsonObject(),false,true);
     }
+    @Override public Map<String,String> getIdentityRenewalStatus(String operationId) throws Failure {
+        return new IdentityRenewalAdapter(this.agent).status(operationId);
+    }
+    @Override public Map<String,String> renewIdentity(String operationId,String revision,String previousReceiptSha256,
+            String requestId,String stageSha256,String centerOperationId,String previousCertificateSha256,
+            String certificateSha256,long previousGeneration,long generation,String operator) throws Failure {
+        return new IdentityRenewalAdapter(this.agent).renew(operationId,revision,previousReceiptSha256,requestId,
+                stageSha256,centerOperationId,previousCertificateSha256,certificateSha256,previousGeneration,generation,operator);
+    }
     @Override public Map<String,String> bindIdentity(String revision,String requestId,String stageSha256,String operator) throws Failure {
         if (!uuid(revision) || !uuid(requestId) || stageSha256==null || !stageSha256.matches("[0-9a-f]{64}")
                 || operator==null || operator.isBlank() || operator.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>128
