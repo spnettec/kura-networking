@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.google.gson.*;
+import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -14,10 +15,20 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.eclipse.kura.configuration.*;
 import org.eclipse.kura.crypto.CryptoService;
+import org.eclipse.kura.core.crypto.CryptoServiceImpl;
 import org.junit.jupiter.api.Test;
 
 class NmTemplateCodecTest {
     private static final String OP="12345678-1234-4123-8123-123456789abc", REV="opaque:paired:revision";
+
+    private static final byte[] LEGACY="old-template-key".getBytes(StandardCharsets.US_ASCII);
+    private static byte[] generation(int value) {byte[] key=new byte[32];Arrays.fill(key,(byte)value);return key;}
+    private static CryptoServiceImpl generations(int active,byte[]...keys) {
+        var bytes=new ByteArrayOutputStream();bytes.writeBytes("YOFC-KURA-KEYRING-v1\n".getBytes(StandardCharsets.US_ASCII));
+        bytes.write(keys.length);bytes.write(active);bytes.write(0);
+        for(byte[] key:keys){bytes.write(key.length);bytes.writeBytes(key);}
+        return CryptoServiceImpl.forKeyRingRecovery(bytes.toByteArray());
+    }
 
     private static ConfigurationRevisionService.Read view(Map<String,Object> values) {
         var component=mock(ComponentConfiguration.class);
@@ -72,6 +83,41 @@ class NmTemplateCodecTest {
         assertEquals(values.keySet(),opened.properties().keySet());
         values.forEach((name,value)->same(value,opened.properties().get(name)));
         assertEquals("NmTemplate.Opened[redacted]",opened.toString());
+    }
+    @Test void actualCoreReadsOriginalAndTwoGenerationTemplatesWithoutChangingLogicalPasswords() throws Exception {
+        byte[] first=generation(0x31),second=generation(0x62);
+        var old=CryptoServiceImpl.forSnapshotRecovery(LEGACY,false);
+        var latest=generations(2,LEGACY,first,second);
+        var values=Map.<String,Object>of("password",new Password("original-secret"),"empty",new Password(""),
+            "looksEncrypted",new Password(new String(old.encryptAes("logical-value".toCharArray()))),
+            "passwords",new Password[]{new Password("array-secret"),new Password("")});
+        for(var writer:new CryptoServiceImpl[]{old,generations(1,LEGACY,first),latest}) {
+            var sealed=NmTemplateCodec.seal(OP,REV,view(values),writer);
+            assertEquals(writer!=old,sealed.ciphertext().startsWith("KURA2."));
+            var opened=NmTemplateCodec.open(OP,REV,sealed.ciphertext(),sealed.sha256(),latest);
+            values.forEach((name,value)->same(value,opened.properties().get(name)));
+            assertFalse(sealed.ciphertext().contains("original-secret"));
+        }
+    }
+    @Test void actualCoreAuthenticatesGenerationHeaderEvenWhenTheOuterHashIsRefreshed() throws Exception {
+        byte[] active=generation(0x31);var service=generations(1,LEGACY,active);
+        var sealed=NmTemplateCodec.seal(OP,REV,view(Map.of("secret",new Password("retain"))),service);
+        String prefix=sealed.ciphertext().substring(0,71),id=prefix.substring(6,70);
+        String known=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(LEGACY));
+        for(String changed:new String[]{sealed.ciphertext().replace(id,known),sealed.ciphertext().replace(id,"0".repeat(64)),
+                sealed.ciphertext().substring(71)}) {
+            assertThrows(Exception.class,()->NmTemplateCodec.open(OP,REV,changed,NmTemplateCodec.hash(changed),service));
+        }
+        assertThrows(Exception.class,()->NmTemplateCodec.open(OP,REV,sealed.ciphertext(),sealed.sha256(),
+            CryptoServiceImpl.forSnapshotRecovery(LEGACY,false)));
+    }
+    @Test void unknownOrMalformedGenerationTagsNeverReachTheCryptoProvider() throws Exception {
+        var service=mock(CryptoService.class);when(service.hasCustomEncryptionKey()).thenReturn(true);
+        for(String value:new String[]{"KURA3."+"a".repeat(64)+".AAAA-BBBB","KURA2."+"A".repeat(64)+".AAAA-BBBB",
+                "KURA2.short.AAAA-BBBB","KURA2."+"a".repeat(64)+"..AAAA-BBBB","KURA2."+"a".repeat(64)+".AAAA-BBBB\n"}) {
+            assertThrows(IllegalArgumentException.class,()->NmTemplateCodec.open(OP,REV,value,NmTemplateCodec.hash(value),service));
+        }
+        verify(service,never()).decryptAes(any(char[].class));
     }
     @Test void defaultAndLegacyProvidersCannotEncryptOrDecryptANewTemplate() throws Exception {
         var old=mock(CryptoService.class,org.mockito.Answers.CALLS_REAL_METHODS);

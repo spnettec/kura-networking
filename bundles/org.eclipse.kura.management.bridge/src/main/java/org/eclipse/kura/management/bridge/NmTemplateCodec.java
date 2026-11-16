@@ -184,7 +184,7 @@ final class NmTemplateCodec {
     }
     private static void cipherShape(String value) {
         require(value!=null && !value.isEmpty() && value.length()<=CIPHER_LIMIT
-            && value.matches("[A-Za-z0-9+/=]+-[A-Za-z0-9+/=]+"),"CONFLICT: encrypted template format");
+            && value.matches("(?:KURA2\\.[0-9a-f]{64}\\.)?[A-Za-z0-9+/=]+-[A-Za-z0-9+/=]+"),"CONFLICT: encrypted template format");
     }
     static void keys(JsonObject object,String...names) {
         require(object.keySet().equals(Set.of(names)),"CONFLICT: template object fields");
