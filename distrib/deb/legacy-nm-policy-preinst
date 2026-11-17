@@ -1,0 +1,41 @@
+# Only the explicitly built transition archive embeds this block. The normal
+# archive never ships an active NM policy or uses this path on a fresh install.
+[ "${1:-}" = upgrade ] && [ -n "${2:-}" ] || {
+    echo 'The NM policy transition is only for an existing networking upgrade.' >&2
+    exit 1
+}
+case ",${DPKG_FORCE:-}," in
+    *,confold,*) ;;
+    *) echo 'The NM policy transition requires dpkg --force-confold.' >&2; exit 1 ;;
+esac
+case ",${DPKG_FORCE:-}," in
+    *,confnew,*|*,confmiss,*|*,confask,*)
+        echo 'Conflicting dpkg conffile options are not permitted for this transition.' >&2
+        exit 1 ;;
+esac
+[ -n "${NM_POLICY_TRANSITION_VERSION:-}" ] && \
+    dpkg --compare-versions "$2" le "$NM_POLICY_TRANSITION_VERSION" || {
+        echo 'The NM policy transition cannot downgrade an installed package.' >&2
+        exit 1
+    }
+python3 -I - <<'PY'
+import os
+from pathlib import Path
+import stat
+import subprocess
+
+if os.geteuid() != 0:
+    raise SystemExit('NM policy transition requires Root.')
+policy = Path('/etc/NetworkManager/conf.d/99-kura-nm.conf')
+for path in [*reversed(policy.parents), policy]:
+    info = path.lstat()
+    is_policy = path == policy
+    if (info.st_uid != 0 or info.st_mode & 0o022
+            or not (stat.S_ISREG(info.st_mode) if is_policy else stat.S_ISDIR(info.st_mode))
+            or (is_policy and (info.st_nlink != 1 or info.st_size > 1024 * 1024))):
+        raise SystemExit('NM policy transition requires a protected Root ordinary file and directories.')
+env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
+owner = subprocess.check_output(['dpkg-query', '-S', str(policy)], env=env, text=True)
+if owner != 'kura-networking: ' + str(policy) + '\n':
+    raise SystemExit('NM policy transition requires the original networking package owner.')
+PY

@@ -12,6 +12,8 @@
 #  Eurotech
 #
 
+set -eo pipefail
+
 INSTALL_LOG='/var/log/kura-install.log'
 CONFLICTING_PKG='kura-firewall-only'
 
@@ -46,16 +48,28 @@ detect_companion_swap() {
   fi
 }
 
-# Older payloads installed this active global NM policy. dpkg would remove it
-# as an obsolete package file before the new postinst can run. Refuse that
-# transition before unpack, rather than silently changing live NM ownership.
+# BEGIN LEGACY NM POLICY GUARD
+# A legacy plain payload must first pass the explicit conffile transition.
+# dpkg itself retains a registered conffile omitted by the normal package.
 LEGACY_NM_POLICY=/etc/NetworkManager/conf.d/99-kura-nm.conf
 if [ -e "$LEGACY_NM_POLICY" ] || [ -L "$LEGACY_NM_POLICY" ]; then
-    if dpkg-query -L kura-networking 2>/dev/null | grep -Fxq "$LEGACY_NM_POLICY"; then
-        echo 'Legacy package-owned NM policy requires an explicit retained-configuration migration before this upgrade.' >&2
-        exit 1
+    if NM_POLICY_LIST=$(dpkg-query -L kura-networking 2>/dev/null); then
+        if printf '%s\n' "$NM_POLICY_LIST" | grep -Fx "$LEGACY_NM_POLICY" >/dev/null; then
+            if ! dpkg-query -W -f='${Conffiles}\n' kura-networking | awk -v path="$LEGACY_NM_POLICY" '
+                $1 == path && $2 ~ /^[0-9a-f]+$/ && length($2) == 32 { found=1 }
+                END { exit !found }
+            '; then
+                echo 'Legacy package-owned NM policy requires the explicit retained-configuration migration (conffile transition with --force-confold) before this upgrade.' >&2
+                exit 1
+            fi
+        fi
+    else
+        NM_POLICY_QUERY_STATUS=$?
+        # Status 1 means no such package. Database/query failures are not absence.
+        [ "$NM_POLICY_QUERY_STATUS" -eq 1 ] || exit "$NM_POLICY_QUERY_STATUS"
     fi
 fi
+# END LEGACY NM POLICY GUARD
 
 # Code installation and upgrade never read/rewrite a user snapshot.
 if [ "${1:-}" = upgrade ]; then
