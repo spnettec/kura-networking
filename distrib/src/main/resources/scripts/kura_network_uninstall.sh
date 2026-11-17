@@ -12,9 +12,15 @@
 #   Eurotech
 #
 
+set -eo pipefail
+
 STATUS=$1
 BASE_DIR=$2
 KURA_SYMLINK=$3
+CODE_DIR="${BASE_DIR}/${KURA_SYMLINK}/libexec/addons/networking"
+
+[ "${STATUS}" = remove ] && [ "${BASE_DIR}" = /opt/eclipse ] && [ "${KURA_SYMLINK}" = kura ] || exit 1
+source "${CODE_DIR}/sibling_registry.sh"
 
 legacy_firewall_is_owned_by_agent() {
     [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
@@ -23,19 +29,12 @@ legacy_firewall_is_owned_by_agent() {
 }
 
 # shellcheck source=/dev/null
-source "${BASE_DIR}/${KURA_SYMLINK}/.data/install_network_config.sh"
+source "${CODE_DIR}/install_network_config.sh"
 
 # Remove this sibling from the kura-core install-order registry, identically to
 # every other sibling. Only invoked on a real removal (STATUS=remove).
 deregister_sibling() {
-    SIBLING_NAME="networking"
-    REGISTRY="${BASE_DIR}/${KURA_SYMLINK}/framework/sibling-install-order"
-    if [ -f "${REGISTRY}" ]; then
-        echo "  Removing ${SIBLING_NAME} from sibling-install-order"
-        TMP=$(mktemp 2>/dev/null || echo "${REGISTRY}.tmp.$$")
-        grep -vFx "${SIBLING_NAME}" "${REGISTRY}" > "${TMP}" 2>/dev/null || true
-        mv -f "${TMP}" "${REGISTRY}" 2>/dev/null || rm -f "${TMP}"
-    fi
+    update_sibling_registry remove networking "${BASE_DIR}" "${KURA_SYMLINK}"
 }
 
 restore_backup_files() {
@@ -243,7 +242,7 @@ kura_uninstall() {
     if [ "${STATUS}" = "remove" ]; then
         echo "Configuring Kura networking..."
 
-        bash "${BASE_DIR}/${KURA_SYMLINK}/.data/manage_network_permissions.sh" -u
+        bash "${CODE_DIR}/manage_network_permissions.sh" -u
         restore_nm_installation
         flush_kernel_iptables
         reapply_user_iptables_backup
@@ -262,9 +261,7 @@ kura_uninstall() {
 }
 
 run_kura_networking_uninstall() {
-    kura_uninstall &
-    PID=$!
-    START=$(date +%s)
+    kura_uninstall
 }
 
 run_kura_networking_uninstall

@@ -12,6 +12,10 @@
 #   Eurotech
 #
 
+set -eo pipefail
+
+CODE_DIR=/opt/eclipse/kura/libexec/addons/networking
+
 setup_libudev() {
     # create soft link for libudev.so.0 to make it retrocompatible
     # https://unix.stackexchange.com/questions/156776/arch-ubuntu-so-whats-the-deal-with-libudev-so-0
@@ -39,13 +43,15 @@ setup_libudev() {
 }
 
 customize_snapshot() {
-    python3 "/opt/eclipse/kura/kura-networking-install/customize_snapshot_network.py" "/opt/eclipse/kura/user/snapshots/snapshot_0.xml"
+    runuser -u kurad -- python3 -I "${CODE_DIR}/customize_snapshot_network.py" "/opt/eclipse/kura/user/snapshots/snapshot_0.xml"
 }
 
 customize_iptables() {
     if [ "${IS_NETWORKING_PROFILE}" = "true" ]; then
-        mv "/opt/eclipse/kura/kura-networking-install/iptables" "/opt/eclipse/kura/.data/iptables"
-        python3 "/opt/eclipse/kura/kura-networking-install/customize_iptables.py"
+        if [ ! -e /opt/eclipse/kura/.data/iptables ] && [ ! -L /opt/eclipse/kura/.data/iptables ]; then
+            runuser -u kurad -- cp "${CODE_DIR}/iptables" /opt/eclipse/kura/.data/iptables
+            runuser -u kurad -- python3 -I "${CODE_DIR}/customize_iptables.py"
+        fi
     fi
 }
 

@@ -48,6 +48,11 @@ detect_companion_swap() {
   fi
 }
 
+# An in-place code upgrade does not read/rewrite the user's encrypted snapshot.
+if [ "${1:-}" = upgrade ]; then
+    exit 0
+fi
+
 detect_companion_swap
 
 echo ""

@@ -12,9 +12,16 @@
 #   Eurotech
 #
 
+set -eo pipefail
+
 STATUS=$1
 BASE_DIR=$2
 KURA_SYMLINK=$3
+CODE_DIR="${BASE_DIR}/${KURA_SYMLINK}/libexec/addons/networking"
+
+[ "${BASE_DIR}" = /opt/eclipse ] && [ "${KURA_SYMLINK}" = kura ] || exit 1
+[ "${STATUS}" = install ] || [ "${STATUS}" = upgrade ] || exit 1
+source "${CODE_DIR}/sibling_registry.sh"
 
 legacy_firewall_is_owned_by_agent() {
     [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
@@ -23,7 +30,7 @@ legacy_firewall_is_owned_by_agent() {
 }
 
 # shellcheck source=/dev/null
-source "${BASE_DIR}/${KURA_SYMLINK}/.data/install_network_config.sh"
+source "${CODE_DIR}/install_network_config.sh"
 
 error_state() {
     echo ""
@@ -36,30 +43,18 @@ error_state() {
 # under siblings/networking/, so it registers the name "networking" (the
 # mutually-exclusive kura-firewall-only registers "firewall").
 register_sibling() {
-    SIBLING_NAME="networking"
-    REGISTRY="${BASE_DIR}/${KURA_SYMLINK}/framework/sibling-install-order"
-    if [ -f "${REGISTRY}" ]; then
-        if ! grep -qFx "${SIBLING_NAME}" "${REGISTRY}"; then
-            echo "  Registering ${SIBLING_NAME} in sibling-install-order"
-            echo "${SIBLING_NAME}" >> "${REGISTRY}"
-        else
-            echo "  ${SIBLING_NAME} already registered in sibling-install-order"
-        fi
-    else
-        echo "  Creating sibling-install-order registry"
-        mkdir -p "${BASE_DIR}/${KURA_SYMLINK}/framework" 2>/dev/null || true
-        echo "${SIBLING_NAME}" > "${REGISTRY}"
-        chown kurad:kurad "${REGISTRY}" 2>/dev/null || true
-        chmod 664 "${REGISTRY}" 2>/dev/null || true
-    fi
+    update_sibling_registry install networking "${BASE_DIR}" "${KURA_SYMLINK}"
 }
 
 systemctl_if_present() {
     ACTION="$1"
     SERVICE="$2"
 
-    if systemctl list-unit-files "${SERVICE}.service" > /dev/null 2>&1 || systemctl list-units --all "${SERVICE}.service" > /dev/null 2>&1; then
-        systemctl "${ACTION}" "${SERVICE}" > /dev/null 2>&1 || true
+    local state
+    state=$(systemctl show "${SERVICE}.service" -p LoadState --value) || { [ "${state}" = not-found ] || return 1; }
+    [ -n "${state}" ] || return 1
+    if [ "${state}" != not-found ]; then
+        systemctl "${ACTION}" "${SERVICE}"
     fi
 }
 
@@ -83,11 +78,11 @@ install_named_config() {
         mkdir /var/named
     fi
 
-    install --backup --suffix=.kurasave --mode=644 --owner=bind "${BASE_DIR}/${KURA_SYMLINK}/.data/named.ca" /var/named/named.ca
-    install --backup --suffix=.kurasave --mode=644 --owner=bind "${BASE_DIR}/${KURA_SYMLINK}/.data/named.rfc1912.zones" /etc/named.rfc1912.zones
+    install --backup --suffix=.kurasave --mode=644 --owner=bind "${CODE_DIR}/named.ca" /var/named/named.ca
+    install --backup --suffix=.kurasave --mode=644 --owner=bind "${CODE_DIR}/named.rfc1912.zones" /etc/named.rfc1912.zones
 
     if [ -d "/etc/apparmor.d" ]; then
-        install --mode=644 --owner=bind "${BASE_DIR}/${KURA_SYMLINK}/.data/usr.sbin.named" /etc/apparmor.d/usr.sbin.named
+        install --mode=644 --owner=bind "${CODE_DIR}/usr.sbin.named" /etc/apparmor.d/usr.sbin.named
     fi
     
     if [ ! -f "/etc/bind/rndc.key" ] ; then
@@ -159,7 +154,9 @@ setup_legacy_firewall() {
         fi
     fi
     sed -i "s|KURA_DIR|${BASE_DIR}/${KURA_SYMLINK}|" /lib/systemd/system/firewall.service
-    cp -p /proc/sys/net/ipv4/ip_forward "${BASE_DIR}/${KURA_SYMLINK}/.data/ip_forward.kurasave"
+    if [ ! -e "${BASE_DIR}/${KURA_SYMLINK}/.data/ip_forward.kurasave" ] && [ ! -L "${BASE_DIR}/${KURA_SYMLINK}/.data/ip_forward.kurasave" ]; then
+        runuser -u kurad -- cp /proc/sys/net/ipv4/ip_forward "${BASE_DIR}/${KURA_SYMLINK}/.data/ip_forward.kurasave"
+    fi
 
 }
 
@@ -187,7 +184,7 @@ setup_network_manager() {
 
     # disables cloud-init if exists and allows interface management to network-manager
     if [ -d /etc/cloud/cloud.cfg.d ]; then
-        echo "network: {config: disabled}" | sudo tee -a /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg > /dev/null
+        echo "network: {config: disabled}" >> /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
     fi
     if [ -d /usr/lib/NetworkManager/conf.d/ ]; then
         TO_REMOVE=$( find /usr/lib/NetworkManager/conf.d/ -type f -name  "*-globally-managed-devices.conf" | awk 'NR==1{print $1}' )
@@ -199,7 +196,7 @@ setup_network_manager() {
     # comment network interface configurations in interfaces file
     if python3 -V > /dev/null 2>&1
     then
-        python3 "${BASE_DIR}/${KURA_SYMLINK}/kura-networking-install/comment_interfaces_file.py"
+        python3 "${CODE_DIR}/comment_interfaces_file.py"
     else
         echo "python3 not found. Please manually review the /etc/network/interfaces file and comment configured network interfaces."
     fi
@@ -208,7 +205,7 @@ setup_network_manager() {
     if [ -f /etc/default/dnsmasq ]; then
         mv /etc/default/dnsmasq /etc/default/dnsmasq.kurasave
     fi
-    cp "${BASE_DIR}/${KURA_SYMLINK}/kura-networking-install/dnsmasq" /etc/default/dnsmasq
+    cp "${CODE_DIR}/dnsmasq" /etc/default/dnsmasq
 
     install_named_config
 
@@ -245,8 +242,8 @@ setup_dnsmasq_conf_file() {
 stop_and_disable_services() {
     for service in ${SERVICES_TO_STOP_AND_DISABLE}; do
         echo "Stopping and disabling $service."
-        systemctl stop "${service}" &> /dev/null
-        systemctl disable "${service}" &> /dev/null
+        systemctl_if_present stop "${service}"
+        systemctl_if_present disable "${service}"
     done
 }
 
@@ -300,7 +297,7 @@ kura_install() {
       mkdir -p "/usr/lib/systemd/system/kura.service.d"
     fi
 
-    cp "${BASE_DIR}/${KURA_SYMLINK}/kura-networking-install/kura-networking.conf" /usr/lib/systemd/system/kura.service.d/kura-networking.conf
+    cp "${CODE_DIR}/kura-networking.conf" /usr/lib/systemd/system/kura.service.d/kura-networking.conf
     systemctl daemon-reload
     systemctl enable kura
 
@@ -308,15 +305,11 @@ kura_install() {
 
     echo "Configuring Kura networking..."
 
-    chmod 700 "${BASE_DIR}/${KURA_SYMLINK}/.data/manage_network_permissions.sh"
-
-    if ! ( "${BASE_DIR}/${KURA_SYMLINK}/.data/manage_network_permissions.sh" -i ); then
-        error_state "Error installing network permissions."
-    fi
+    bash "${CODE_DIR}/manage_network_permissions.sh" -i
 
     setup_network_manager
 
-    bash "${BASE_DIR}/${KURA_SYMLINK}/kura-networking-install/customize-installation.sh" true
+    bash "${CODE_DIR}/customize-installation.sh" true
 
     setup_web_ui_kura_properties
 
@@ -327,7 +320,7 @@ kura_install() {
 
     setup_dnsmasq_conf_file
 
-    rm -r "${BASE_DIR}/${KURA_SYMLINK}/kura-networking-install"
+    # Keep package-owned code/templates for reconfigure, upgrade and removal.
 
     # flush all cached filesystem to disk
     sync
@@ -336,10 +329,15 @@ kura_install() {
 }
 
 run_kura_network_install() {
-    set -m
-    kura_install &
-    set +m
+    kura_install
 }
+
+# Code upgrades preserve system networking, snapshots and pre-Kura backups.
+if [ "${STATUS}" = upgrade ]; then
+    register_sibling
+    echo "Networking code upgraded; existing system and runtime data preserved."
+    exit 0
+fi
 
 SYSTEM=$(ls -all /sbin/init);
 if  ! echo "${SYSTEM}" | grep -qe "systemd" ; then
@@ -371,8 +369,10 @@ if (! java -version > /dev/null 2>&1) || (! keytool > /dev/null 2>&1); then
     fi
 fi
 
-register_sibling
+update_sibling_registry check networking "${BASE_DIR}" "${KURA_SYMLINK}"
 
 run_kura_network_install
+
+register_sibling
 
 exit 0

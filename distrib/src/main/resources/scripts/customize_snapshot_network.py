@@ -5,18 +5,20 @@
 #  All rights reserved.
 #
 import sys
+from pathlib import Path
 import logging
 import os
 import os.path
 import argparse
 import glob
 
-sys.path.append("/opt/eclipse/kura/kura-networking-install")
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from network_tools import get_eth_wlan_interfaces_names
 
 # Define constants at the top of the file
-TEMPLATE_DIR = "/opt/eclipse/kura/kura-networking-install"
+TEMPLATE_DIR = "/opt/eclipse/kura/libexec/addons/networking"
 TEMPLATES = {
     "firewall_eth": os.path.join(TEMPLATE_DIR, "template_firewall_eth"),
     "firewall_wlan" : os.path.join(TEMPLATE_DIR, "template_firewall_eth_wlan"),
