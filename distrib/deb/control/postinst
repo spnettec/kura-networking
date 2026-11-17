@@ -14,21 +14,6 @@
 
 set -eo pipefail
 
-XML_HEADER='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-SNAPSHOT_0_PATH='/opt/eclipse/kura/user/snapshots/snapshot_0.xml'
-
-check_snapshot_0() {
-    if [[ -f "$SNAPSHOT_0_PATH" ]]; then
-      read -r line < "$SNAPSHOT_0_PATH"
-      if [[ "$line" != "$XML_HEADER"* ]]; then
-        echo "Error: Snapshot encrypted." >&2
-        echo "In order to install kura-networking, kura-core must never have been started." >&2
-        exit 1
-      fi
-    fi
-}
-
-
 case "$1" in
     configure)
         STATUS=install
@@ -51,9 +36,7 @@ case "$1" in
         ;;
 esac
 
-echo "Checking kura snapshot_0.xml..."
-[ "${STATUS}" = upgrade ] || check_snapshot_0
-echo "kura snapshot_0.xml ok."
+# Provider installation no longer edits any encrypted/plaintext snapshot.
 
 echo "Installing Kura networking..."
 export TIMESTAMP=`date +%Y%m%d%H%M`
@@ -63,12 +46,6 @@ echo "Configuring Kura networking..."
 
 if ! bash /opt/eclipse/kura/libexec/addons/networking/kura_network_install.sh "${STATUS}" /opt/eclipse kura 2>&1 | tee -a "$LOG" | systemd-cat -t Kura; then
     echo "Kura networking installation failed."
-    exit 1
-fi
-
-if test -f /tmp/install_error; then
-    echo "Kura networking installation failed. Please uninstall Kura networking manually."
-    rm /tmp/install_error
     exit 1
 fi
 

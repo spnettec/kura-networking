@@ -1,0 +1,20 @@
+// Copyright (c) 2026 YOFC IOT and others
+// SPDX-License-Identifier: EPL-2.0
+// Existing NM provider authorization, independent of the optional agent.
+// No global unit-file, PAM, Bluetooth or login-session authorization.
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "kurad") {
+        return;
+    }
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
+        action.id.indexOf("org.freedesktop.ModemManager1.") === 0 ||
+        action.id.indexOf("fi.w1.wpa_supplicant1.") === 0) {
+        return polkit.Result.YES;
+    }
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        (action.lookup("unit") === "named.service" ||
+         action.lookup("unit") === "chrony.service" ||
+         action.lookup("unit") === "chronyd.service")) {
+        return polkit.Result.YES;
+    }
+});

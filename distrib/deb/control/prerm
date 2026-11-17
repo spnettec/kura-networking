@@ -21,7 +21,7 @@ case "$1" in
 esac
 
 # Do not delete /tmp/.kura or infer the Kura owner from unrelated Java PIDs.
-state=$(systemctl show kura.service -p LoadState --value)
+state=$(systemctl show kura.service -p LoadState --value) || { [ "${state}" = not-found ] || exit 1; }
 [ -n "${state}" ] || exit 1
 if [ "${state}" != not-found ]; then
     systemctl stop kura.service

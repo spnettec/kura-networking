@@ -12,8 +12,6 @@
 #  Eurotech
 #
 
-XML_HEADER='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-SNAPSHOT_0_PATH='/opt/eclipse/kura/user/snapshots/snapshot_0.xml'
 INSTALL_LOG='/var/log/kura-install.log'
 CONFLICTING_PKG='kura-firewall-only'
 
@@ -48,23 +46,20 @@ detect_companion_swap() {
   fi
 }
 
-# An in-place code upgrade does not read/rewrite the user's encrypted snapshot.
+# Older payloads installed this active global NM policy. dpkg would remove it
+# as an obsolete package file before the new postinst can run. Refuse that
+# transition before unpack, rather than silently changing live NM ownership.
+LEGACY_NM_POLICY=/etc/NetworkManager/conf.d/99-kura-nm.conf
+if [ -e "$LEGACY_NM_POLICY" ] || [ -L "$LEGACY_NM_POLICY" ]; then
+    if dpkg-query -L kura-networking 2>/dev/null | grep -Fxq "$LEGACY_NM_POLICY"; then
+        echo 'Legacy package-owned NM policy requires an explicit retained-configuration migration before this upgrade.' >&2
+        exit 1
+    fi
+fi
+
+# Code installation and upgrade never read/rewrite a user snapshot.
 if [ "${1:-}" = upgrade ]; then
     exit 0
 fi
 
 detect_companion_swap
-
-echo ""
-echo "Checking Kura snapshot_0.xml..."
-
-if [[ -f "$SNAPSHOT_0_PATH" ]]; then
-  read -r line < "$SNAPSHOT_0_PATH"
-  if [[ "$line" != "$XML_HEADER"* ]]; then
-    echo "Error: Snapshot encrypted." >&2
-    echo "In order to install kura-networking, kura-core must never have been started." >&2
-    exit 1
-  fi
-fi
-
-echo "Kura snapshot_0.xml correct."
