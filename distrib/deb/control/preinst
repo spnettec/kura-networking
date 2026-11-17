@@ -48,6 +48,12 @@ detect_companion_swap() {
   fi
 }
 
+case "${1:-}" in
+    abort-upgrade) exit 0 ;;
+    install|upgrade) ;;
+    *) echo 'Invalid networking preinst action.' >&2; exit 1 ;;
+esac
+
 # BEGIN LEGACY NM POLICY GUARD
 # A legacy plain payload must first pass the explicit conffile transition.
 # dpkg itself retains a registered conffile omitted by the normal package.
@@ -70,6 +76,61 @@ if [ -e "$LEGACY_NM_POLICY" ] || [ -L "$LEGACY_NM_POLICY" ]; then
     fi
 fi
 # END LEGACY NM POLICY GUARD
+
+# dpkg's postinst old configured-version is empty after a failed first configure.
+# Record package admission before unpack so that this case cannot initialize data
+# again. Keep this Root-only package state across removal/reinstallation.
+python3 -I - "${1:-}" "${2:-}" <<'PY'
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+action, previous = sys.argv[1:]
+if os.geteuid() != 0 or action not in {'install', 'upgrade'}:
+    raise SystemExit('Invalid networking package admission.')
+parent = Path('/var/lib/kura-networking')
+for path in reversed(parent.parent.parents):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise SystemExit('Unsafe networking package state ancestor.')
+info = parent.parent.lstat()
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+    raise SystemExit('Unsafe networking package state ancestor.')
+if not os.path.lexists(parent):
+    parent.mkdir(mode=0o700)
+info = parent.lstat()
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+    raise SystemExit('Unsafe networking package state directory.')
+path = parent / 'install-mode'
+existed = os.path.lexists(path)
+if existed:
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+            or info.st_nlink != 1 or info.st_size != 8 or stat.S_IMODE(info.st_mode) != 0o600
+            or path.read_bytes() not in {b'install\n', b'upgrade\n'}):
+        raise SystemExit('Unsafe networking package admission record.')
+mode = b'upgrade\n' if action == 'upgrade' or previous or existed else b'install\n'
+if existed and path.read_bytes() == mode:
+    raise SystemExit(0)
+fd, temporary = tempfile.mkstemp(prefix='.install-mode-', dir=parent)
+try:
+    with os.fdopen(fd, 'wb') as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(mode)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+PY
 
 # Code installation and upgrade never read/rewrite a user snapshot.
 if [ "${1:-}" = upgrade ]; then

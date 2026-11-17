@@ -16,8 +16,30 @@ set -eo pipefail
 
 case "$1" in
     configure)
-        STATUS=install
-        [ -z "${2:-}" ] || STATUS=upgrade
+        # Use the actual preinst admission, including old half-configured and
+        # reinstall cases. Missing/corrupt state must not initialize user data.
+        STATUS=$(python3 -I - <<'PY'
+import os
+from pathlib import Path
+import stat
+
+path = Path('/var/lib/kura-networking/install-mode')
+if os.geteuid() != 0:
+    raise SystemExit('Networking package configuration requires Root.')
+for parent in reversed(path.parents):
+    info = parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise SystemExit('Unsafe networking package state directory.')
+info = path.lstat()
+if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+        or info.st_nlink != 1 or info.st_size != 8 or stat.S_IMODE(info.st_mode) != 0o600):
+    raise SystemExit('Unsafe networking package admission record.')
+mode = path.read_bytes()
+if mode not in {b'install\n', b'upgrade\n'}:
+    raise SystemExit('Invalid networking package admission record.')
+print(mode.decode().strip())
+PY
+)
         ;;
         
     abort-remove)

@@ -32,6 +32,12 @@ afterward. dpkg retains the now-obsolete conffile. Neither step reloads NM or
 changes renderer, service, addresses or routes. The normal package still has no
 active NM policy and remains suitable for a fresh install.
 
+The preinst also records a protected installation mode under
+`/var/lib/kura-networking/`. postinst uses that admission even when dpkg has no
+old configured-version after a failed first configure. An upgrade or reinstall
+therefore cannot initialize existing application flags again. Missing/corrupt
+admission state fails closed; the package state is retained across removal.
+
 If either step fails, keep that original package intent and inspect its dpkg
 state. Do not delete the policy, edit the dpkg database, force a configure version
 or provision the gateway again. A known configure failure can continue via dpkg's
