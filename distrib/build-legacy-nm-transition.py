@@ -57,10 +57,11 @@ def build(package, expected_sha256, output):
     name = name.removeprefix('Package: ')
     version = version.removeprefix('Version: ')
     arch = arch.removeprefix('Architecture: ')
-    if name != 'kura-networking' or arch != 'all' or '~nm-policy-retain' in version:
+    if name != 'kura-networking' or arch != 'all' or '~nmpolicyretain' in version:
         raise ValueError('Expected a normal all-architecture kura-networking candidate.')
     run('dpkg', '--validate-version', version)
-    bridge_version = version + '~nm-policy-retain1'
+    # A hyphen here would move dpkg's final upstream/revision separator.
+    bridge_version = version + '~nmpolicyretain1'
     run('dpkg', '--compare-versions', bridge_version, 'lt', version)
     with tarfile.open(fileobj=io.BytesIO(run('dpkg-deb', '--fsys-tarfile', str(package)))) as archive:
         for entry in archive:
