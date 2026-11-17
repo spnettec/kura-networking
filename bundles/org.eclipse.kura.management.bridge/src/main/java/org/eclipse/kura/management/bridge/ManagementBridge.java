@@ -21,7 +21,6 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import jdk.net.ExtendedSocketOptions;
 import org.eclipse.kura.configuration.ConfigurationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -232,11 +231,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 this.connecting = current;
                 var handshakeDeadline = this.deadlines.schedule(() -> close(current), 5, TimeUnit.SECONDS);
                 try {
-                current.connect(UnixDomainSocketAddress.of(System.getProperty("kura.management.socket", "/run/kura-management-agent/control.sock")));
-                String expected = System.getProperty("kura.management.agent.user", "root");
-                if (!current.getOption(ExtendedSocketOptions.SO_PEERCRED).user().getName().equals(expected)) {
-                    throw new IOException("FORBIDDEN: agent OS user mismatch");
-                }
+                AgentPeerPolicy peer = AgentPeerPolicy.load();
+                current.connect(UnixDomainSocketAddress.of(peer.socket()));
+                peer.verify(current);
                 JsonObject registration = request("register", "kura.register");
                 JsonArray methods = new JsonArray(); methods.add("kura.configuration.list"); methods.add("kura.snapshot.list");
                 methods.add("kura.configuration.get");

@@ -8,8 +8,9 @@ Service-Component: OSGI-INF/management-bridge.xml,OSGI-INF/nm-confirmed-configur
  OSGI-INF/network-status-recovery-health.xml
 Bundle-ActivationPolicy: lazy
 Export-Package: org.eclipse.kura.management.bridge;version="1.2.0";
- uses:="com.google.gson,org.eclipse.kura.net.firewall"
+ uses:="com.google.gson,com.google.gson.stream,org.eclipse.kura.net.firewall"
 Import-Package: com.google.gson;version="[2.11,3)",
+ com.google.gson.stream;version="[2.11,3)",
  org.eclipse.kura;version="[1.8,2)",
  org.eclipse.kura.configuration;version="[1.9,2)",
  org.eclipse.kura.configuration.metatype;version="[1.0,2)",
