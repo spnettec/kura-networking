@@ -171,9 +171,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -183,9 +183,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -195,9 +195,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -207,9 +207,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.5s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -218,7 +218,7 @@
                                     <dst>customize_firewall_snapshot.py</dst>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-firewall-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/firewall</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -241,6 +241,17 @@
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>700</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/../distrib/src/main/resources/scripts/sibling_registry.sh</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/firewall</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>755</filemode>
                                     </mapper>
                                 </data>
                             </dataSet>

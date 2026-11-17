@@ -9,23 +9,21 @@
 # SPDX-License-Identifier: EPL-2.0
 #
 
-echo ""
-echo "Uninstalling Kura firewall-only support..."
+set -euo pipefail
 
-set_kura_property() {
-    local key="$1"
-    local value="$2"
-    local properties_file=/opt/eclipse/kura/framework/kura.properties
+case "${1:-}" in
+    remove) ;;
+    upgrade|failed-upgrade|deconfigure) exit 0 ;;
+    *) exit 0 ;;
+esac
 
-    if [ ! -f "$properties_file" ]; then
-        return
-    fi
+source /opt/eclipse/kura/libexec/addons/firewall/sibling_registry.sh
+update_sibling_registry check firewall /opt/eclipse kura
 
-    if grep -q "^#*${key}=" "$properties_file"; then
-        sed -i "s|^#*${key}=.*|${key}=${value}|" "$properties_file"
-    else
-        echo "${key}=${value}" >> "$properties_file"
-    fi
+legacy_firewall_is_owned_by_agent() {
+    [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
+    [ -e /opt/eclipse/kura/framework/firewall-owner-agent ] ||
+    [ -L /opt/eclipse/kura/framework/firewall-owner-agent ]
 }
 
 flush_kernel_iptables() {
@@ -38,47 +36,30 @@ flush_kernel_iptables() {
 
     echo "Flushing Kura-managed iptables rules from kernel..."
 
-    iptables -P INPUT ACCEPT 2>/dev/null || true
-    iptables -P FORWARD ACCEPT 2>/dev/null || true
-    iptables -P OUTPUT ACCEPT 2>/dev/null || true
+    iptables -P INPUT ACCEPT
+    iptables -P FORWARD ACCEPT
+    iptables -P OUTPUT ACCEPT
 
     for table in filter nat mangle raw; do
-        iptables -t "${table}" -F 2>/dev/null || true
-        iptables -t "${table}" -X 2>/dev/null || true
+        iptables -t "${table}" -F
+        iptables -t "${table}" -X
     done
 
     if command -v ip6tables > /dev/null 2>&1; then
-        ip6tables -P INPUT ACCEPT 2>/dev/null || true
-        ip6tables -P FORWARD ACCEPT 2>/dev/null || true
-        ip6tables -P OUTPUT ACCEPT 2>/dev/null || true
+        ip6tables -P INPUT ACCEPT
+        ip6tables -P FORWARD ACCEPT
+        ip6tables -P OUTPUT ACCEPT
         for table in filter mangle raw; do
-            ip6tables -t "${table}" -F 2>/dev/null || true
-            ip6tables -t "${table}" -X 2>/dev/null || true
+            ip6tables -t "${table}" -F
+            ip6tables -t "${table}" -X
         done
     fi
 }
 
-if command -v systemctl > /dev/null 2>&1; then
-    systemctl disable firewall > /dev/null 2>&1 || true
-    systemctl daemon-reload > /dev/null 2>&1 || true
+if ! legacy_firewall_is_owned_by_agent; then
+    systemctl disable firewall
+    flush_kernel_iptables
 fi
-
-flush_kernel_iptables
-
-set_kura_property kura.have.firewall.admin false
-
-# De-register from the kura-core install-order registry, identically to every
-# other sibling. (postinst re-registers on a subsequent upgrade's configure.)
-deregister_sibling() {
-    local sibling_name="firewall"
-    local registry=/opt/eclipse/kura/framework/sibling-install-order
-    if [ -f "$registry" ]; then
-        echo "  Removing $sibling_name from sibling-install-order"
-        local tmp
-        tmp=$(mktemp 2>/dev/null || echo "$registry.tmp.$$")
-        grep -vFx "$sibling_name" "$registry" > "$tmp" 2>/dev/null || true
-        mv -f "$tmp" "$registry" 2>/dev/null || rm -f "$tmp"
-    fi
-}
-
-deregister_sibling
+systemctl daemon-reload
+update_sibling_registry remove firewall /opt/eclipse kura
+# Retain user settings, encrypted snapshots, leases and runtime rule files.
