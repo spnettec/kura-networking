@@ -214,9 +214,10 @@ setup_network_manager() {
     # Bring NetworkManager up immediately so the gateway keeps IPv4 between
     # install and reboot — relying solely on reboot has bitten users on
     # cloud/VM installs where reconnecting requires SSH.
-    systemctl start NetworkManager > /dev/null 2>&1
+    systemctl start NetworkManager
     if command -v netplan > /dev/null 2>&1; then
-        netplan apply > /dev/null 2>&1
+        echo "Applying the NetworkManager renderer through netplan..."
+        netplan apply
     fi
 }
 
@@ -366,6 +367,16 @@ if (! java -version > /dev/null 2>&1) || (! keytool > /dev/null 2>&1); then
         source /etc/profile.d/java_paths.sh
     else
         error_state "Java binary cannot be found."
+    fi
+fi
+
+# netplan apply needs the OS udev control service even when no .link changes
+# are generated. Detect an unavailable dependency before changing host state;
+# do not suppress the later apply failure or emulate a successful reload.
+if command -v netplan > /dev/null 2>&1; then
+    if ! udevadm control --timeout=5 --ping; then
+        echo "The udev control service is unavailable; networking installation has not changed host configuration." >&2
+        exit 1
     fi
 fi
 
