@@ -12,7 +12,7 @@ update_sibling_registry check networking /opt/eclipse kura
 # all kernel rules, restore guessed backups, remove leases, change renderer
 # or rewrite global PAM/D-Bus/polkit configuration here.
 python3 -I "$CODE_DIR/kura_network_unit.py" check
-bash "$CODE_DIR/kura_network_options.sh" false
+bash "$CODE_DIR/kura_network_options.sh" remove
 python3 -I "$CODE_DIR/kura_network_unit.py" remove
 systemctl daemon-reload
 update_sibling_registry remove networking /opt/eclipse kura

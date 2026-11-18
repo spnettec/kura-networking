@@ -17,8 +17,6 @@ update_sibling_registry check networking "$BASE_DIR" "$KURA_SYMLINK"
 # firewall and snapshots. A code upgrade cannot infer a legacy handover.
 python3 -I "$CODE_DIR/kura_network_unit.py" install
 systemctl daemon-reload
-if [ "$STATUS" = install ]; then
-    bash "$CODE_DIR/kura_network_options.sh" true
-fi
+bash "$CODE_DIR/kura_network_options.sh" "$STATUS"
 update_sibling_registry install networking "$BASE_DIR" "$KURA_SYMLINK"
 echo "Kura networking code installed; system networking and snapshots preserved."

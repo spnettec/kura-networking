@@ -38,6 +38,12 @@ old configured-version after a failed first configure. An upgrade or reinstall
 therefore cannot initialize existing application flags again. Missing/corrupt
 admission state fails closed; the package state is retained across removal.
 
+When removing the current package, a protected local record identifies the
+temporary block that disables the two application capability flags. Reinstall
+withdraws that exact block and keeps the original settings and later site edits.
+An upgrade preserves existing flags when there is no removal record. A modified
+block and its record remain in place for review.
+
 If either step fails, keep that original package intent and inspect its dpkg
 state. Do not delete the policy, edit the dpkg database, force a configure version
 or provision the gateway again. A known configure failure can continue via dpkg's
