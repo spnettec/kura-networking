@@ -1,13 +1,7 @@
-"""Execute the real shell entrypoints/functions against private fixture paths.
-
-Only fixed /etc, /proc and /lib paths are redirected; the ownership predicates
-and function bodies are taken verbatim from the production scripts. No system
-service or actual packet-filter command is ever invoked by this contract test.
-"""
+"""Exercise the boot entrypoints and package lifecycles with no host dispatch."""
 import hashlib
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -89,34 +83,63 @@ class FirewallOwnershipContract(unittest.TestCase):
                         self.assertIn("Agent owns the firewall", result.stdout)
                         self.assert_retained(before)
 
-    @staticmethod
-    def function(text, name):
-        pattern = rf"^{re.escape(name)}\(\) \{{\n.*?^\}}\n"
-        matches = re.findall(pattern, text, re.M | re.S)
-        if len(matches) != 1:
-            raise AssertionError(f"expected one complete production function: {name}")
-        return matches[0]
+    def install_package_stubs(self):
+        sysctl = self.bin / "systemctl"
+        sysctl.write_text(
+            '#!/bin/sh\nprintf "systemctl %s\\n" "$*" >> "$COMMAND_LOG"\n'
+            'case "$*" in\n'
+            '    "show kura.service -p LoadState --value") echo loaded ;;\n'
+            '    "show firewall.service -p FragmentPath --value") echo "$FIREWALL_FRAGMENT" ;;\n'
+            'esac\n'
+        )
+        python = self.bin / "python3"
+        python.write_text('#!/bin/sh\nexit 0\n')
+        python.chmod(0o700)
+        for variant in ("networking", "firewall"):
+            directory = self.home / "libexec" / "addons" / variant
+            directory.mkdir(parents=True)
+            (directory / "sibling_registry.sh").write_text("update_sibling_registry() { :; }\n")
+            (directory / "kura_network_options.sh").write_text("exit 0\n")
 
-    def test_install_remove_flush_and_backup_reapply_preserve_agent_ownership(self):
+    def run_package(self, source, arguments):
+        text = source.read_text().replace("/usr/bin/python3", "python3")
+        text = text.replace("/opt/eclipse/kura/libexec", str(self.home / "libexec"))
+        text = text.replace("$BASE_DIR/$KURA_SYMLINK/libexec", str(self.home / "libexec"))
+        return subprocess.run(["bash", "-c", text, "fixture", *arguments], env=self.env,
+                              text=True, capture_output=True, timeout=5)
+
+    def test_networking_maintainer_entrypoints_never_dispatch_packet_filter(self):
+        self.install_package_stubs()
         self.mark("dangling")
-        targets = [("kura_network_install.sh", "setup_legacy_firewall_services"),
-                   ("kura_network_install.sh", "setup_legacy_firewall"),
-                   ("kura_network_uninstall.sh", "restore_legacy_firewall"),
-                   ("kura_network_uninstall.sh", "flush_kernel_iptables"),
-                   ("kura_network_uninstall.sh", "reapply_user_iptables_backup")]
-        for source, function in targets:
-            with self.subTest(script=source, function=function):
-                text = (NETWORK / source).read_text()
-                body = self.function(text, "legacy_firewall_is_owned_by_agent") + self.function(text, function)
-                body = self.isolated(body)
-                program = 'BASE_DIR="$1"\nKURA_SYMLINK=kura\nHAD_IPTABLES_BACKUP=1\n'
-                program += 'systemctl_if_present() { systemctl "$@"; }\n' + body + function + "\n"
-                before = self.pins()
-                result = subprocess.run(["bash", "-c", program, "fixture", str(self.root)],
-                                        env=self.env, text=True, capture_output=True, timeout=5)
+        before = self.pins()
+        for operation, expected in (("install", "install"), ("upgrade", "install"), ("remove", "uninstall")):
+            with self.subTest(operation=operation):
+                result = self.run_package(NETWORK / f"kura_network_{expected}.sh", (operation, "/opt/eclipse", "kura"))
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertIn("Agent owns the firewall", result.stdout)
-                self.assert_retained(before)
+        self.assertEqual(before, self.pins())
+        self.assertEqual(["systemctl daemon-reload"] * 3, self.commands.read_text().splitlines())
+
+    def test_firewall_only_removal_stops_its_loaded_code_and_preserves_all_rules(self):
+        self.install_package_stubs()
+        script = ROOT / "distrib-firewall/deb/control/prerm"
+        for owner in (False, True):
+            for fragment in ("/usr/lib/systemd/system/firewall.service", "/etc/systemd/system/firewall.service"):
+                with self.subTest(agent=owner, fragment=fragment):
+                    self.clear_markers()
+                    if owner:
+                        self.mark("dangling")
+                    self.env["FIREWALL_FRAGMENT"] = fragment
+                    self.commands.unlink(missing_ok=True)
+                    before = self.pins()
+                    result = self.run_package(script, ("remove",))
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(before, self.pins())
+                    expected = ["systemctl show kura.service -p LoadState --value",
+                                "systemctl stop kura.service", "systemctl show firewall.service -p FragmentPath --value"]
+                    if fragment.startswith("/usr/lib/"):
+                        expected.extend(["systemctl show firewall.service -p DropInPaths -p ExecStop -p ExecStopPost --value",
+                                         "systemctl stop firewall.service", "systemctl disable firewall.service"])
+                    self.assertEqual(expected, self.commands.read_text().splitlines())
 
 
 if __name__ == "__main__":

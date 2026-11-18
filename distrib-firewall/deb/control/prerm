@@ -17,49 +17,32 @@ case "${1:-}" in
     *) exit 0 ;;
 esac
 
-source /opt/eclipse/kura/libexec/addons/firewall/sibling_registry.sh
+CODE_DIR=/opt/eclipse/kura/libexec/addons/firewall
+source "${CODE_DIR}/sibling_registry.sh"
 update_sibling_registry check firewall /opt/eclipse kura
+/usr/bin/python3 -I -B "${CODE_DIR}/kura_network_options.py" firewall-only check
 
-legacy_firewall_is_owned_by_agent() {
-    [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
-    [ -e /opt/eclipse/kura/framework/firewall-owner-agent ] ||
-    [ -L /opt/eclipse/kura/framework/firewall-owner-agent ]
-}
-
-flush_kernel_iptables() {
-    # firewall-only also pushes Kura chains + DROP policies into the live kernel.
-    # Uninstall must reset the kernel; otherwise SSH/web can stay locked out
-    # until the next reboot.
-    if ! command -v iptables > /dev/null 2>&1; then
-        return
-    fi
-
-    echo "Flushing Kura-managed iptables rules from kernel..."
-
-    iptables -P INPUT ACCEPT
-    iptables -P FORWARD ACCEPT
-    iptables -P OUTPUT ACCEPT
-
-    for table in filter nat mangle raw; do
-        iptables -t "${table}" -F
-        iptables -t "${table}" -X
-    done
-
-    if command -v ip6tables > /dev/null 2>&1; then
-        ip6tables -P INPUT ACCEPT
-        ip6tables -P FORWARD ACCEPT
-        ip6tables -P OUTPUT ACCEPT
-        for table in filter mangle raw; do
-            ip6tables -t "${table}" -F
-            ip6tables -t "${table}" -X
-        done
-    fi
-}
-
-if ! legacy_firewall_is_owned_by_agent; then
-    systemctl disable firewall
-    flush_kernel_iptables
+# Stop the Main that has loaded this provider before removing its bundles.
+state=$(systemctl show kura.service -p LoadState --value) || { [ "${state}" = not-found ] || exit 1; }
+[ -n "${state}" ] || exit 1
+if [ "${state}" != not-found ]; then
+    systemctl stop kura.service
 fi
-systemctl daemon-reload
+
+# Retire this package's launcher, even when a separate agent owns netfilter.
+# An administrator's replacement unit may serve an unrelated policy.
+fragment=$(systemctl show firewall.service -p FragmentPath --value)
+case "${fragment}" in
+    /usr/lib/systemd/system/firewall.service|/lib/systemd/system/firewall.service)
+        overrides=$(systemctl show firewall.service -p DropInPaths -p ExecStop -p ExecStopPost --value)
+        if [ -z "${overrides}" ]; then
+            systemctl stop firewall.service
+            systemctl disable firewall.service
+        fi
+        ;;
+esac
+
+# The live firewall also contains administrator rules. Removal is neither a
+# netfilter rollback nor permission to change an independent owner's policy.
+/usr/bin/python3 -I -B "${CODE_DIR}/kura_network_options.py" firewall-only remove
 update_sibling_registry remove firewall /opt/eclipse kura
-# Retain user settings, encrypted snapshots, leases and runtime rule files.

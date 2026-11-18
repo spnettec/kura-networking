@@ -43,6 +43,42 @@ class NetworkingCapabilityOptionsTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'removal block has changed'):
                     self.edit(data, 'restore', token)
 
+    def test_cross_package_switch_preserves_the_networking_record_and_original_choices(self):
+        source = b'kura.have.net.admin=true\nkura.have.firewall.admin=false\n'
+        fw_token = 'cd' * 16
+        network_removed = self.edit(source, 'disable')
+        fw_installed = options.edit_firewall_only(network_removed, 'install', fw_token, self.token)
+        self.assertTrue(fw_installed.startswith(network_removed))
+        self.assertTrue(fw_installed.endswith(b'kura.have.firewall.admin=true\n'))
+        self.assertEqual(fw_installed, options.edit_firewall_only(fw_installed, 'install', fw_token, self.token))
+        fw_removed = options.edit_firewall_only(fw_installed, 'remove', fw_token, self.token)
+        self.assertTrue(fw_removed.endswith(b'kura.have.firewall.admin=false\n'))
+        self.assertEqual(fw_installed, options.edit_firewall_only(fw_removed, 'upgrade', fw_token, self.token))
+        self.assertEqual(source, options.edit_networking(fw_removed, 'restore', self.token, fw_token))
+
+    def test_legacy_firewall_removal_and_reinstall_remain_idempotent_without_enabling(self):
+        source = b'kura.have.firewall.admin=false\nsite=retained\n'
+        removed = options.edit_firewall_only(source, 'remove', self.token, '')
+        self.assertEqual(removed, options.edit_firewall_only(removed, 'remove', self.token, ''))
+        self.assertEqual(source, options.edit_firewall_only(removed, 'reinstall', self.token, ''))
+        self.assertEqual(source, options.edit_firewall_only(source, 'reinstall', self.token, ''))
+
+    def test_cross_package_changes_refuse_foreign_or_modified_records(self):
+        source = b'kura.have.firewall.admin=false\n'
+        fw_token = 'cd' * 16
+        network_removed = self.edit(source, 'disable')
+        fw_enabled = options.edit_firewall_only(network_removed, 'install', fw_token, self.token)
+        fw_removed = options.edit_firewall_only(fw_enabled, 'remove', fw_token, self.token)
+        for operation in (
+            lambda: options.edit_firewall_only(network_removed, 'install', fw_token, ''),
+            lambda: options.edit_firewall_only(network_removed.replace(b'=false', b'=true'), 'remove', fw_token, self.token),
+            lambda: options.edit_networking(fw_removed, 'restore', self.token, ''),
+            lambda: options.edit_networking(fw_enabled, 'restore', self.token, fw_token),
+        ):
+            with self.subTest(operation=operation):
+                with self.assertRaises(RuntimeError):
+                    operation()
+
 
 if __name__ == '__main__':
     unittest.main()

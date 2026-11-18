@@ -1,0 +1,12 @@
+#!/bin/bash
+# Copyright (c) 2026 YOFC IOT and others
+# SPDX-License-Identifier: EPL-2.0
+
+set -eu
+case "${1:-}" in
+    remove|purge)
+        [ "${DPKG_ROOT:-/}" = / ] || exit 1
+        systemctl daemon-reload
+        ;;
+esac
+# Keep the paired capability record, application rules, snapshots and kernel policy.

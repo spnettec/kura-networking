@@ -11,15 +11,26 @@
 
 set -euo pipefail
 
+CODE_DIR=/opt/eclipse/kura/libexec/addons/firewall
 case "${1:-}" in
-    configure) ;;
+    configure|abort-remove) ;;
     *) echo "Installation did not complete." >&2; exit 1 ;;
 esac
 
-CODE_DIR=/opt/eclipse/kura/libexec/addons/firewall
 source "${CODE_DIR}/sibling_registry.sh"
 update_sibling_registry check firewall /opt/eclipse kura
 python3 -I "${CODE_DIR}/kura_firewall_state.py"
+
+configure_capability() {
+    /usr/bin/python3 -I -B "${CODE_DIR}/kura_network_options.py" firewall-only "$1"
+}
+
+if [ "$1" = abort-remove ]; then
+    configure_capability upgrade
+    update_sibling_registry install firewall /opt/eclipse kura
+    systemctl daemon-reload
+    exit 0
+fi
 
 legacy_firewall_is_owned_by_agent() {
     [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
@@ -28,7 +39,8 @@ legacy_firewall_is_owned_by_agent() {
 }
 
 if [ -n "${2:-}" ]; then
-    # An upgrade changes code only; never rewrite snapshots or current rules.
+    # An upgrade never rewrites snapshots or current rules.
+    configure_capability upgrade
     systemctl daemon-reload
     update_sibling_registry install firewall /opt/eclipse kura
     exit 0
@@ -47,6 +59,7 @@ disable_placeholder_rules_file() {
     fi
 }
 
+configure_capability check
 if ! legacy_firewall_is_owned_by_agent; then
     # Installed code/templates are immutable. Only the application identity
     # may modify its own snapshot/configuration paths.
@@ -56,20 +69,7 @@ if ! legacy_firewall_is_owned_by_agent; then
     systemctl disable firewall
 fi
 
-runuser -u kurad -- sh -eu -c '
-    umask 077
-    file=$1
-    [ ! -L "$file" ] || exit 1
-    if [ ! -e "$file" ]; then : > "$file"; fi
-    [ -f "$file" ] && [ "$(stat -c %h -- "$file")" = 1 ] || exit 1
-    if grep -q "^#*kura\.have\.firewall\.admin=" "$file"; then
-        sed -i "s|^#*kura\.have\.firewall\.admin=.*|kura.have.firewall.admin=true|" "$file"
-    else
-        rc=$?
-        [ "$rc" = 1 ] || exit "$rc"
-        printf "%s\n" "kura.have.firewall.admin=true" >> "$file"
-    fi
-' sh /opt/eclipse/kura/user/kura_custom.properties
+configure_capability install
 
 systemctl daemon-reload
 update_sibling_registry install firewall /opt/eclipse kura
