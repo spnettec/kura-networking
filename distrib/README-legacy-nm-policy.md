@@ -41,9 +41,18 @@ admission state fails closed; the package state is retained across removal.
 If either step fails, keep that original package intent and inspect its dpkg
 state. Do not delete the policy, edit the dpkg database, force a configure version
 or provision the gateway again. A known configure failure can continue via dpkg's
-original configure operation. The file stays a dpkg-tracked obsolete conffile;
-purging that package would remove it under normal dpkg semantics. Purge policy,
-product maintenance UI and the full legacy upgrade/removal matrix remain pending.
+original configure operation.
+
+Install the current normal package before removing a legacy installation. When
+dpkg still tracks the NM path as a conffile, the current package records a
+protected removal intent and uses a local diversion without renaming the active
+file. The diversion points dpkg at a reserved, empty path in package state. Site
+edits to the live file remain in place between removal and purge. Dpkg purge or
+a normal reinstall releases the diversion when dpkg has dropped its old conffile
+entry. An interrupted attempt retains the route while dpkg still owns the entry.
+The installer refuses foreign diversions, unsafe site paths and an occupied
+purge destination. Products already removed with an older package must first
+install the current package before relying on these maintainer hooks.
 
 This is a native migration building block. Running these commands is not
 acceptance of the R017 product GUI workflow or a formal release.

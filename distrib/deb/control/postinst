@@ -59,6 +59,7 @@ PY
 esac
 
 # Provider installation no longer edits any encrypted/plaintext snapshot.
+bash "${0%.postinst}.postrm" --settle-nm-policy
 
 echo "Installing Kura networking..."
 export TIMESTAMP=`date +%Y%m%d%H%M`

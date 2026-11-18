@@ -20,6 +20,9 @@ case "$1" in
     *) exit 0 ;;
 esac
 
+# Register the removal route before dpkg can unlink a tracked live NM policy.
+bash "${0%.prerm}.postrm" --protect-nm-policy
+
 # Do not delete /tmp/.kura or infer the Kura owner from unrelated Java PIDs.
 state=$(systemctl show kura.service -p LoadState --value) || { [ "${state}" = not-found ] || exit 1; }
 [ -n "${state}" ] || exit 1

@@ -84,7 +84,7 @@ def build(package, expected_sha256, output):
         tree = Path(directory) / 'package'
         run('dpkg-deb', '--raw-extract', str(package), str(tree))
         control = tree / 'DEBIAN'
-        for filename in ['preinst', 'postinst', 'prerm']:
+        for filename in ['preinst', 'postinst', 'prerm', 'postrm']:
             if (control / filename).read_bytes() != (SOURCE / 'deb/control' / filename).read_bytes():
                 raise ValueError(f'The base {filename} does not match current source.')
         if (control / 'conffiles').exists() and (control / 'conffiles').read_bytes().strip():
