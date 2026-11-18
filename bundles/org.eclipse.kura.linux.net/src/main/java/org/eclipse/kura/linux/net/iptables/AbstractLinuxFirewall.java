@@ -389,7 +389,7 @@ public abstract class AbstractLinuxFirewall {
     }
 
     private void applyRules() throws KuraException {
-        this.iptables.applyRules();
+        this.iptables.applyCheckedKuraChains(true);
         if (this.portForwardRules != null && !this.portForwardRules.isEmpty()
                 || this.autoNatRules != null && !this.autoNatRules.isEmpty()
                 || this.natRules != null && !this.natRules.isEmpty()) {
@@ -440,11 +440,16 @@ public abstract class AbstractLinuxFirewall {
     private void update() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
+                this.legacyModelAvailable = false;
                 updateIptablesConfig();
-                this.iptables.clearAllKuraChains();
-                applyRules();
-                this.iptables.saveKuraChains();
-                this.legacyModelAvailable=true;
+                try (var rules = this.iptables.prepareKuraChains()) {
+                    applyRules();
+                    rules.publish();
+                    this.legacyModelAvailable = true;
+                } catch (IOException e) {
+                    throw new KuraIOException(e, "Could not stage or publish firewall rules at "
+                            + this.iptables.getFirewallConfigFileName());
+                }
             }
         }
     }

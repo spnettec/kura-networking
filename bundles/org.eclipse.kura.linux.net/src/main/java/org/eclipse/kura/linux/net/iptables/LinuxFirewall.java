@@ -72,7 +72,7 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
             if (!cfgFile.exists()) {
                 IptablesConfig minimalConfig = new IptablesConfig(executorService);
                 seedSafetyRules(minimalConfig);
-                minimalConfig.applyRules();
+                minimalConfig.applyInitialRules();
             }
             initialize();
         } catch (KuraException e) {

@@ -896,22 +896,16 @@ public class IpTablesConfigTest extends FirewallTestUtils {
 
     // Tests merged from IptablesConfigCoverageTest to consolidate test coverage
 
-    private class IptablesConfigWithBadTmpPath extends IsolatedIptablesConfig {
-        IptablesConfigWithBadTmpPath() {
-            super();
-        }
-
+    private class IptablesConfigWithMissingRulesDirectory extends IsolatedIptablesConfig {
         @Override
-        public String getFirewallConfigTmpFileName() {
-            // Point to a special file path that is not a directory to provoke IOException
-            // when trying to create a file inside it.
-            return directory.resolve("missing/iptables-kura.tmp").toString();
+        public String getFirewallConfigFileName() {
+            return directory.resolve("missing/iptables-kura").toString();
         }
     }
 
     @Test
     public void saveKuraChains_shouldThrowKuraIOException_onFileCreationFailure() {
-        IptablesConfig cfg = new IptablesConfigWithBadTmpPath();
+        IptablesConfig cfg = new IptablesConfigWithMissingRulesDirectory();
         try {
             cfg.saveKuraChains();
             fail("Expected KuraIOException to be thrown");

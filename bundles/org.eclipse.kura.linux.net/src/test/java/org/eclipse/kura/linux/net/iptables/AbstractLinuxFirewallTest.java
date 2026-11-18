@@ -16,12 +16,16 @@ package org.eclipse.kura.linux.net.iptables;
 import java.nio.file.Path;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.net.UnknownHostException;
+import java.nio.file.NoSuchFileException;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -53,13 +57,36 @@ public class AbstractLinuxFirewallTest {
     private boolean initialIcmpSetting;
 
     @BeforeEach
-    public void setUp() {
+    public void setUp() throws Exception {
         this.mockIptablesConfig = mock(IptablesConfig.class);
+        when(this.mockIptablesConfig.prepareKuraChains()).thenReturn(mock(PreparedFirewallRules.class));
         this.firewall = new TestableAbstractLinuxFirewall();
         this.firewall.iptables = this.mockIptablesConfig;
         this.filterRules = new HashSet<>();
         this.natRules = new HashSet<>();
         this.mangleRules = new HashSet<>();
+    }
+
+    @Test
+    void missingPublicationDirectoryRefusesBeforeKernelWork() throws Exception {
+        when(this.mockIptablesConfig.prepareKuraChains()).thenThrow(new NoSuchFileException("missing"));
+
+        assertThrows(KuraIOException.class, this.firewall::enable);
+        verify(this.mockIptablesConfig, never()).applyCheckedKuraChains(true);
+        assertThrows(UnsupportedOperationException.class, () -> this.firewall.observeModel("ipv4"));
+    }
+
+    @Test
+    void failedKernelUpdateDoesNotPublishCandidate() throws Exception {
+        var staged = mock(PreparedFirewallRules.class);
+        when(this.mockIptablesConfig.prepareKuraChains()).thenReturn(staged);
+        org.mockito.Mockito.doThrow(new KuraIOException("kernel failure"))
+                .when(this.mockIptablesConfig).applyCheckedKuraChains(true);
+
+        assertThrows(KuraIOException.class, this.firewall::enable);
+        verify(staged, never()).publish();
+        verify(staged).close();
+        assertThrows(UnsupportedOperationException.class, () -> this.firewall.observeModel("ipv4"));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
