@@ -93,14 +93,21 @@ def build(package, expected_sha256, output):
         if template.read_bytes() != (SOURCE / 'src/main/resources/scripts/99-kura-nm.conf').read_bytes():
             raise ValueError('The base NM template does not match current source.')
         (control / 'preinst').write_bytes(guard((control / 'preinst').read_bytes(), bridge_version))
-        (control / 'conffiles').write_text('/' + POLICY + '\n')
+        conffiles = control / 'conffiles'
+        conffiles.write_text('/' + POLICY + '\n')
+        conffiles.chmod(0o644)
         text = (control / 'control').read_text()
         text, changed = re.subn(r'^Version: .+$', 'Version: ' + bridge_version, text, flags=re.MULTILINE)
         if changed != 1:
             raise ValueError('Expected one package Version field.')
         (control / 'control').write_text(text)
         target = tree / POLICY
-        target.parent.mkdir(parents=True)
+        parent = tree
+        for part in Path(POLICY).parts[:-1]:
+            parent /= part
+            if not parent.exists():
+                parent.mkdir()
+                parent.chmod(0o755)
         shutil.copy2(template, target)
         run('dpkg-deb', '--root-owner-group', '--build', str(tree), str(result))
     data = dict(package=str(result), sha256=hashlib.sha256(result.read_bytes()).hexdigest(),
