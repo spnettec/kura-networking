@@ -25,15 +25,6 @@ function create_polkit_rules {
 
     # add polkit policy
     if [[ ${POLKIT_VERSION} < 0.106 ]]; then
-        if [ ! -f /etc/polkit-1/localauthority/50-local.d/51-org.freedesktop.systemd1.pkla ]; then
-            echo "[No password prompt for kurad user]
-Identity=unix-user:kurad
-Action=org.freedesktop.systemd1.*
-ResultInactive=no
-ResultActive=no
-ResultAny=yes" >/etc/polkit-1/localauthority/50-local.d/51-org.freedesktop.systemd1.pkla
-        fi
-
         if [ ! -f /etc/polkit-1/localauthority/50-local.d/52-org.freedesktop.networkmanager.pkla ]; then
             echo "[No password prompt for kurad user when using NetworkManager]
 Identity=unix-user:kurad
@@ -59,28 +50,7 @@ ResultActive=no
 ResultAny=yes" >/etc/polkit-1/localauthority/50-local.d/54-fi.w1.wpa_supplicant1.pkla
         fi
     else
-        if [ ! -f /usr/share/polkit-1/rules.d/kura.rules ]; then
-            echo "polkit.addRule(function(action, subject) {
-    if (action.id == \"org.freedesktop.systemd1.manage-units\" &&
-        subject.user == \"kurad\" &&
-        (action.lookup(\"unit\") == \"named.service\" ||
-        action.lookup(\"unit\") == \"chrony.service\" ||
-        action.lookup(\"unit\") == \"chronyd.service\" ||
-        action.lookup(\"unit\") == \"bluetooth.service\")) {
-        return polkit.Result.YES;
-    }
-    if (action.id == \"org.freedesktop.systemd1.manage-unit-files\" &&
-        subject.user == \"kurad\") {
-        return polkit.Result.YES;
-    }
-    if ((action.id == \"org.freedesktop.login1.reboot-multiple-sessions\" ||
-        action.id == \"org.freedesktop.login1.suspend-multiple-sessions\" ||
-        action.id == \"org.freedesktop.login1.power-off-multiple-sessions\") &&
-        subject.user == \"kurad\") {
-        return polkit.Result.YES;
-    }
-});" >/usr/share/polkit-1/rules.d/kura.rules
-        fi
+        # Core owns the shared systemd and logind policy.
         if [ ! -f /usr/share/polkit-1/rules.d/kura-nm.rules ]; then
             echo "polkit.addRule(function(action, subject) {
     if ((action.id.indexOf(\"org.freedesktop.NetworkManager.\") == 0 ||
@@ -149,12 +119,6 @@ ResultAny=yes" >/etc/polkit-1/localauthority/50-local.d/54-fi.w1.wpa_supplicant1
 function delete_polkit_rules {
 
     # remove polkit policy
-    if [ -f /usr/share/polkit-1/rules.d/kura.rules ]; then
-        rm -f /usr/share/polkit-1/rules.d/kura.rules
-    fi
-    if [ -f /etc/polkit-1/localauthority/50-local.d/51-org.freedesktop.systemd1.pkla ]; then
-        rm -f /etc/polkit-1/localauthority/50-local.d/51-org.freedesktop.systemd1.pkla
-    fi
     if [ -f /etc/polkit-1/localauthority/50-local.d/52-org.freedesktop.networkmanager.pkla ]; then
         rm -f /etc/polkit-1/localauthority/50-local.d/52-org.freedesktop.networkmanager.pkla
     fi
