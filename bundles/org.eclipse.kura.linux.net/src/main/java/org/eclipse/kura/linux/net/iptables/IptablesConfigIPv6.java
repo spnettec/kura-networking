@@ -12,13 +12,14 @@
  *******************************************************************************/
 package org.eclipse.kura.linux.net.iptables;
 
+import java.nio.file.Path;
 import java.util.Set;
 
 import org.eclipse.kura.executor.CommandExecutorService;
 
 public class IptablesConfigIPv6 extends IptablesConfig {
 
-    private static final String FIREWALL_IPV6_CONFIG_FILE_NAME = "/etc/sysconfig/ip6tables";
+    static final String FIREWALL_IPV6_CONFIG_FILE_NAME = "/etc/sysconfig/ip6tables";
     private static final String FIREWALL_IPV6_TMP_CONFIG_FILE_NAME = "/tmp/ip6tables";
     private static final String IPTABLES_IPV6_COMMAND = "ip6tables";
     private static final String[] ALLOW_ICMP_IPV6 = {
@@ -73,6 +74,10 @@ public class IptablesConfigIPv6 extends IptablesConfig {
         super(executorService);
     }
 
+    IptablesConfigIPv6(CommandExecutorService executorService, Path installedRulesFile) {
+        super(executorService, installedRulesFile);
+    }
+
     public IptablesConfigIPv6(Set<LocalRule> localRules, Set<PortForwardRule> portForwardRules,
             Set<NATRule> autoNatRules, Set<NATRule> natRules, boolean allowIcmp,
             CommandExecutorService executorService) {
@@ -80,7 +85,7 @@ public class IptablesConfigIPv6 extends IptablesConfig {
     }
 
     @Override
-    public String getFirewallConfigFileName() {
+    protected String getLegacyRulesFileName() {
         return FIREWALL_IPV6_CONFIG_FILE_NAME;
     }
 

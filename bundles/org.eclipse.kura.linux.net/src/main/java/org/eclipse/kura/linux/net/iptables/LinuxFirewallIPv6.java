@@ -14,6 +14,7 @@ package org.eclipse.kura.linux.net.iptables;
 
 import java.io.File;
 import java.net.UnknownHostException;
+import java.nio.file.Path;
 
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.executor.CommandExecutorService;
@@ -59,15 +60,17 @@ public class LinuxFirewallIPv6 extends AbstractLinuxFirewall {
 
     private LinuxFirewallIPv6(CommandExecutorService executorService) {
         this.executorService = executorService;
-        this.iptables = new IptablesConfigIPv6(this.executorService);
         if (FirewallOwnership.isAgentOwned()) {
+            this.iptables = new IptablesConfigIPv6(this.executorService);
             logger.info("Agent owns the firewall; legacy IPv6 restore is disabled");
             return;
         }
+        Path rulesFile = InstalledFirewallRules.select(IptablesConfigIPv6.FIREWALL_IPV6_CONFIG_FILE_NAME);
+        this.iptables = new IptablesConfigIPv6(this.executorService, rulesFile);
         try {
-            File cfgFile = new File(this.iptables.getFirewallConfigFileName());
+            File cfgFile = rulesFile.toFile();
             if (!cfgFile.exists()) {
-                IptablesConfig minimalConfig = new IptablesConfigIPv6(executorService);
+                IptablesConfig minimalConfig = new IptablesConfigIPv6(executorService, rulesFile);
                 minimalConfig.applyInitialRules();
             }
             initialize();

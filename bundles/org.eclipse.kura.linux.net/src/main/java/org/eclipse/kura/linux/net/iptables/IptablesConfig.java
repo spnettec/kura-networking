@@ -43,6 +43,7 @@ public class IptablesConfig extends IptablesConfigConstants {
 
     private static final Logger logger = LoggerFactory.getLogger(IptablesConfig.class);
     private final ThreadLocal<Boolean> publishing = new ThreadLocal<>();
+    private final Path installedRulesFile;
 
     private static final class KernelRuleFailure extends IllegalStateException {
         private static final long serialVersionUID = 1L;
@@ -63,6 +64,16 @@ public class IptablesConfig extends IptablesConfigConstants {
     protected CommandExecutorService executorService;
 
     public IptablesConfig() {
+        this(null, null);
+    }
+
+    public IptablesConfig(CommandExecutorService executorService) {
+        this(executorService, null);
+    }
+
+    IptablesConfig(CommandExecutorService executorService, Path installedRulesFile) {
+        this.executorService = executorService;
+        this.installedRulesFile = installedRulesFile;
         this.localRules = new LinkedHashSet<>();
         this.portForwardRules = new LinkedHashSet<>();
         this.autoNatRules = new LinkedHashSet<>();
@@ -73,13 +84,9 @@ public class IptablesConfig extends IptablesConfigConstants {
         this.allowIcmp = true;
     }
 
-    public IptablesConfig(CommandExecutorService executorService) {
-        this();
-        this.executorService = executorService;
-    }
-
     public IptablesConfig(Set<LocalRule> localRules, Set<PortForwardRule> portForwardRules, Set<NATRule> autoNatRules,
             Set<NATRule> natRules, boolean allowIcmp, CommandExecutorService executorService) {
+        this.installedRulesFile = null;
         this.localRules = localRules;
         this.portForwardRules = portForwardRules;
         this.autoNatRules = autoNatRules;
@@ -92,6 +99,10 @@ public class IptablesConfig extends IptablesConfigConstants {
     }
 
     public String getFirewallConfigFileName() {
+        return this.installedRulesFile == null ? getLegacyRulesFileName() : this.installedRulesFile.toString();
+    }
+
+    protected String getLegacyRulesFileName() {
         return FIREWALL_CONFIG_FILE_NAME;
     }
 

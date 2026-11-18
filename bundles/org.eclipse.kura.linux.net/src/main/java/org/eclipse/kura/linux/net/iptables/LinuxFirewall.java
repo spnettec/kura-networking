@@ -14,6 +14,7 @@ package org.eclipse.kura.linux.net.iptables;
 
 import java.io.File;
 import java.net.UnknownHostException;
+import java.nio.file.Path;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
@@ -62,15 +63,17 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
 
     private LinuxFirewall(CommandExecutorService executorService) {
         this.executorService = executorService;
-        this.iptables = new IptablesConfig(this.executorService);
         if (FirewallOwnership.isAgentOwned()) {
+            this.iptables = new IptablesConfig(this.executorService);
             logger.info("Agent owns the firewall; legacy first-boot rules and restore are disabled");
             return;
         }
+        Path rulesFile = InstalledFirewallRules.select(IptablesConfigConstants.FIREWALL_CONFIG_FILE_NAME);
+        this.iptables = new IptablesConfig(this.executorService, rulesFile);
         try {
-            File cfgFile = new File(this.iptables.getFirewallConfigFileName());
+            File cfgFile = rulesFile.toFile();
             if (!cfgFile.exists()) {
-                IptablesConfig minimalConfig = new IptablesConfig(executorService);
+                IptablesConfig minimalConfig = new IptablesConfig(executorService, rulesFile);
                 seedSafetyRules(minimalConfig);
                 minimalConfig.applyInitialRules();
             }
@@ -80,7 +83,7 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
         }
     }
 
-    // First boot has no /etc/sysconfig/iptables, so applyRules() runs against
+    // First boot has no persisted IPv4 rules, so applyRules() runs against
     // an empty config: INPUT DROP + empty input-kura → SSH + Web are dead until
     // FirewallConfigurationService.activate() pushes the snapshot's open ports.
     // If snapshot loading is broken (corrupt file, missing entry, encrypt

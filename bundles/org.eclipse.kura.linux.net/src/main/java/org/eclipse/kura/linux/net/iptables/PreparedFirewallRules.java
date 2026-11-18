@@ -39,8 +39,8 @@ final class PreparedFirewallRules implements AutoCloseable {
         Object parentKey = directoryKey(target.getParent());
         PosixFileAttributes previous = readTarget(target);
         Path temporary = Files.createTempFile(target.getParent(), ".kura-firewall-", ".rules");
+        var prepared = new PreparedFirewallRules(target, temporary, previous, parentKey);
         try {
-            var prepared = new PreparedFirewallRules(target, temporary, previous, parentKey);
             if (previous != null) {
                 preserveAccess(temporary, previous);
             }
@@ -55,7 +55,7 @@ final class PreparedFirewallRules implements AutoCloseable {
             return prepared;
         } catch (IOException | RuntimeException failure) {
             try {
-                Files.deleteIfExists(temporary);
+                prepared.close();
             } catch (IOException cleanup) {
                 failure.addSuppressed(cleanup);
             }
@@ -69,6 +69,10 @@ final class PreparedFirewallRules implements AutoCloseable {
             throw new IOException("Invalid firewall rules directory: " + parent);
         }
         return attributes.fileKey();
+    }
+
+    static boolean hasRulesAt(Path path) throws IOException {
+        return readTarget(path) != null;
     }
 
     private static PosixFileAttributes readTarget(Path target) throws IOException {
@@ -114,7 +118,10 @@ final class PreparedFirewallRules implements AutoCloseable {
 
     void publish() throws IOException {
         verifyTarget();
-        Files.move(this.staged, this.target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        try (var directory = FileChannel.open(this.target.getParent(), StandardOpenOption.READ, NOFOLLOW_LINKS)) {
+            Files.move(this.staged, this.target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            directory.force(true);
+        }
     }
 
     @Override

@@ -19,6 +19,7 @@ esac
 CODE_DIR=/opt/eclipse/kura/libexec/addons/firewall
 source "${CODE_DIR}/sibling_registry.sh"
 update_sibling_registry check firewall /opt/eclipse kura
+python3 -I "${CODE_DIR}/kura_firewall_state.py"
 
 legacy_firewall_is_owned_by_agent() {
     [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
@@ -50,7 +51,6 @@ if ! legacy_firewall_is_owned_by_agent; then
     # Installed code/templates are immutable. Only the application identity
     # may modify its own snapshot/configuration paths.
     runuser -u kurad -- python3 -I "${CODE_DIR}/customize_firewall_snapshot.py" --directory /opt/eclipse/kura/user/snapshots
-    mkdir -p /etc/sysconfig
     disable_placeholder_rules_file /etc/sysconfig/iptables
     disable_placeholder_rules_file /etc/sysconfig/ip6tables
     systemctl disable firewall
