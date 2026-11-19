@@ -351,7 +351,14 @@ public class NetworkConfigurationServiceCommonTest {
 
     private void thenComponentDefinitionHasCorrectNumberOfResources() {
         assertNotNull(this.ads);
-        assertEquals(189, this.ads.size());
+        assertEquals(194, this.ads.size());
+        var dnsProxies = this.ads.stream().filter(ad -> ad.getId().endsWith(".config.ip6.dnsProxy.enabled"))
+                .toList();
+        assertEquals(5, dnsProxies.size());
+        for (AD dnsProxy : dnsProxies) {
+            assertEquals(Scalar.BOOLEAN, dnsProxy.getType());
+            assertEquals("false", dnsProxy.getDefault());
+        }
     }
 
     private void thenReturnedPropertyEquals(final String key, final Object value) {
@@ -655,18 +662,18 @@ public class NetworkConfigurationServiceCommonTest {
 
     private void thenComponentDefinitionHasWifiProperties() {
         assertEquals(
-                50,
+                51,
                 this.ads.stream().filter(ad -> ad.getName().contains("wlp1s0")).count());
     }
 
     private void thenComponentDefinitionHasModemProperties() {
         assertEquals(
-                37, this.ads.stream().filter(ad -> ad.getName().contains("1-4")).count());
+                38, this.ads.stream().filter(ad -> ad.getName().contains("1-4")).count());
     }
 
     private void thenComponentDefinitionHasVlanProperties() {
         assertEquals(
-                34,
+                35,
                 this.ads.stream().filter(ad -> ad.getName().contains("ens5s0")).count());
     }
 
