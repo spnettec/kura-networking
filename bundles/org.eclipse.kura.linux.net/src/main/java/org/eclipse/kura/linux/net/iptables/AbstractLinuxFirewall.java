@@ -15,6 +15,8 @@ package org.eclipse.kura.linux.net.iptables;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.net.UnknownHostException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -394,8 +396,13 @@ public abstract class AbstractLinuxFirewall {
                 || this.autoNatRules != null && !this.autoNatRules.isEmpty()
                 || this.natRules != null && !this.natRules.isEmpty()) {
 
-            try (FileWriter fw = new FileWriter(getIpForwardFileName())) {
-                fw.write('1');
+            Path forwarding = Path.of(getIpForwardFileName());
+            try {
+                if (!"1".equals(Files.readString(forwarding).strip())) {
+                    try (FileWriter fw = new FileWriter(forwarding.toFile())) {
+                        fw.write('1');
+                    }
+                }
             } catch (IOException e) {
                 throw new KuraIOException(e, "Failed to enable ip forwarding");
             }
