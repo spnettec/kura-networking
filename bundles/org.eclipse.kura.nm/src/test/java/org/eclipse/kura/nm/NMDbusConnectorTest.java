@@ -2556,12 +2556,13 @@ public class NMDbusConnectorTest {
     private void simulateIwCommandOutputs(String interfaceName, Properties preMockedProperties)
             throws IOException, DBusException {
         Wireless wirelessDevice = mock(Wireless.class);
-        when(wirelessDevice.getObjectPath()).thenReturn("/mock/device/" + interfaceName);
+        String devicePath = "/mock/device/" + interfaceName;
+        when(wirelessDevice.getObjectPath()).thenReturn(devicePath);
         this.mockedWireless.put(interfaceName, wirelessDevice);
         doReturn(wirelessDevice).when(this.dbusConnection)
-                .getRemoteObject(":1.4", wirelessDevice.getObjectPath(), Wireless.class);
+                .getRemoteObject(":1.4", devicePath, Wireless.class);
         doReturn(preMockedProperties).when(this.dbusConnection)
-                .getRemoteObject(":1.4", wirelessDevice.getObjectPath(), Properties.class);
+                .getRemoteObject(":1.4", devicePath, Properties.class);
         when(preMockedProperties.Get(NetworkManagerWirelessScan.WIRELESS, "LastScan")).thenReturn(5L, 6L);
 
         ExitStatus exitStatus = mock(ExitStatus.class);
