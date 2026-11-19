@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: EPL-2.0
 """Publish the exact built provider alongside its Debian payload."""
 import argparse
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 from pathlib import Path
 from zipfile import ZipFile
 
 
-def write_cohort(jar, output, bundle, protocol, implementation, client):
+def write_cohort(jar, output, bundle, protocol, implementation, client, *, policy_hash=None):
     with ZipFile(jar) as archive:
         raw = archive.read('META-INF/MANIFEST.MF').decode().replace('\r\n', '\n').replace('\n ', '')
         fields = raw.split('\n\n', 1)[0].splitlines()
@@ -18,10 +18,12 @@ def write_cohort(jar, output, bundle, protocol, implementation, client):
             raise ValueError(f'Staged Networking provider does not implement the paired {protocol} protocol')
     names = {'Modem': 'modemProtocol', 'Bind': 'bindProtocol',
              'Bind-Configuration': 'bindConfigurationProtocol', 'Bind-Outcome': 'bindOutcomeProtocol',
-             'Dhcp': 'dhcpProtocol', 'Dhcp-Nm': 'dhcpNmProtocol'}
+             'Dhcp': 'dhcpProtocol', 'Dhcp-Nm': 'dhcpNmProtocol', 'Wifi-Nm': 'wifiNmProtocol'}
     with jar.open('rb') as source:
         proof = {'schema': 1, names[protocol]: 1, 'provider': jar.name,
                  'sha256': file_digest(source, 'sha256').hexdigest()}
+    if policy_hash is not None:
+        proof['policySha256'] = policy_hash
     output.write_text(json.dumps(proof, sort_keys=True) + '\n')
 
 
@@ -46,7 +48,11 @@ if __name__ == '__main__':
     parser.add_argument('--dhcp-proof', type=Path)
     parser.add_argument('--dhcp-nm-jar', type=Path)
     parser.add_argument('--dhcp-nm-proof', type=Path)
+    parser.add_argument('--wifi-nm-proof', type=Path)
+    parser.add_argument('--wifi-policy', type=Path)
     args = parser.parse_args()
+    if bool(args.wifi_nm_proof) != bool(args.wifi_policy) or (args.wifi_nm_proof and not args.dhcp_nm_jar):
+        parser.error('Provide the staged NM JAR and Networking policy for the Wi-Fi proof')
     if len(set(map(bool, (args.dhcp_proof, args.dhcp_nm_jar, args.dhcp_nm_proof)))) != 1:
         parser.error('Provide the staged NM JAR and both DHCP proof destinations')
     if len(set(map(bool, (args.bind_jar, args.bind_proof, args.bind_config_proof, args.bind_outcome_proof)))) != 1:
@@ -73,4 +79,15 @@ if __name__ == '__main__':
         write_cohort(args.dhcp_nm_jar, args.dhcp_nm_proof, 'org.eclipse.kura.nm', 'Dhcp-Nm',
                      'org/eclipse/kura/nm/configuration/monitor/DhcpServerMonitor.class',
                      b'org/eclipse/kura/linux/net/dhcp/ManagedDhcpClient')
+    if args.wifi_nm_proof:
+        route = 'org/eclipse/kura/nm/'
+        with ZipFile(args.dhcp_nm_jar) as archive:
+            if b'RequestScan' not in archive.read(route + 'NetworkManagerWirelessScan.class'):
+                raise ValueError('Staged Wi-Fi provider does not call the NetworkManager scan method')
+        rules = args.wifi_policy.read_bytes()
+        if not rules or b'fi.w1.wpa_supplicant1' in rules:
+            raise ValueError('The Networking release still contains the direct WPA grant')
+        write_cohort(args.dhcp_nm_jar, args.wifi_nm_proof, 'org.eclipse.kura.nm', 'Wifi-Nm',
+                     route + 'NMDbusConnector.class', b'NetworkManagerWirelessScan',
+                     policy_hash=sha256(rules).hexdigest())
     embed_preinst(args.preinst)

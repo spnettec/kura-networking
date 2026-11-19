@@ -41,21 +41,12 @@ ResultInactive=no
 ResultActive=no
 ResultAny=yes" >/etc/polkit-1/localauthority/50-local.d/53-org.freedesktop.modemmanager.pkla
         fi
-        if [ ! -f /etc/polkit-1/localauthority/50-local.d/54-fi.w1.wpa_supplicant1.pkla ]; then
-            echo "[No password prompt for kurad user when using Wpa Supplicant]
-Identity=unix-user:kurad
-Action=fi.w1.wpa_supplicant1.*
-ResultInactive=no
-ResultActive=no
-ResultAny=yes" >/etc/polkit-1/localauthority/50-local.d/54-fi.w1.wpa_supplicant1.pkla
-        fi
     else
         # Core owns the shared systemd and logind policy.
         if [ ! -f /usr/share/polkit-1/rules.d/kura-nm.rules ]; then
             echo "polkit.addRule(function(action, subject) {
     if ((action.id.indexOf(\"org.freedesktop.NetworkManager.\") == 0 ||
-        action.id.indexOf(\"org.freedesktop.ModemManager1.\") == 0 ||
-        action.id.indexOf(\"fi.w1.wpa_supplicant1.\") == 0) &&
+        action.id.indexOf(\"org.freedesktop.ModemManager1.\") == 0) &&
         subject.user == \"kurad\") {
         return polkit.Result.YES;
     }
@@ -95,25 +86,7 @@ ResultAny=yes" >/etc/polkit-1/localauthority/50-local.d/54-fi.w1.wpa_supplicant1
         } 1' "$BLUETOOTH_DBUS_POLKIT_CONFIG" >tempfile && mv tempfile "$BLUETOOTH_DBUS_POLKIT_CONFIG"
     fi
 
-    # grant kurad user the privileges to manage wpa supplicant via dbus
-    WPASUPP_DBUS_POLKIT_CONFIG="/etc/dbus-1/system.d/wpa_supplicant.conf"
-    if [ ! -f "${WPASUPP_DBUS_POLKIT_CONFIG}" ] && [ -f /usr/share/dbus-1/system.d/wpa_supplicant.conf ]; then
-        WPASUPP_DBUS_POLKIT_CONFIG=/usr/share/dbus-1/system.d/wpa_supplicant.conf
-    fi
-    if [ -f "$WPASUPP_DBUS_POLKIT_CONFIG" ] && ! grep -q kurad "$WPASUPP_DBUS_POLKIT_CONFIG"; then
-        echo "Patching '$WPASUPP_DBUS_POLKIT_CONFIG' to grant kurad user the privileges to manage wpa supplicant via dbus"
 
-        cp "$WPASUPP_DBUS_POLKIT_CONFIG" "$WPASUPP_DBUS_POLKIT_CONFIG".kurasave
-        awk 'done != 1 && /^<\/busconfig>/ {
-            print "    <policy user=\"kurad\">"
-            print "        <allow own=\"fi.w1.wpa_supplicant1\"/>"
-            print "        <allow send_destination=\"fi.w1.wpa_supplicant1\"/>"
-            print "        <allow send_interface=\"fi.w1.wpa_supplicant1\"/>"
-            print "        <allow receive_sender=\"fi.w1.wpa_supplicant1\" receive_type=\"signal\"/>"
-            print "    </policy>\n"
-            done = 1
-        } 1' "$WPASUPP_DBUS_POLKIT_CONFIG" >tempfile && mv tempfile "$WPASUPP_DBUS_POLKIT_CONFIG"
-    fi
 }
 
 function delete_polkit_rules {
@@ -124,9 +97,6 @@ function delete_polkit_rules {
     fi
     if [ -f /etc/polkit-1/localauthority/50-local.d/53-org.freedesktop.modemmanager.pkla ]; then
         rm -f /etc/polkit-1/localauthority/50-local.d/53-org.freedesktop.modemmanager.pkla
-    fi
-    if [ -f /etc/polkit-1/localauthority/50-local.d/54-fi.w1.wpa_supplicant1.pkla ]; then
-        rm -f /etc/polkit-1/localauthority/50-local.d/54-fi.w1.wpa_supplicant1.pkla
     fi
 
     # recover pam policy
@@ -143,13 +113,7 @@ function delete_polkit_rules {
     if [ -f "${BLUETOOTH_DBUS_POLKIT_CONFIG}.kurasave" ]; then
         mv "${BLUETOOTH_DBUS_POLKIT_CONFIG}.kurasave" "${BLUETOOTH_DBUS_POLKIT_CONFIG}"
     fi
-    WPASUPP_DBUS_POLKIT_CONFIG="/etc/dbus-1/system.d/wpa_supplicant.conf"
-    if [ ! -f "${WPASUPP_DBUS_POLKIT_CONFIG}.kurasave" ] && [ -f /usr/share/dbus-1/system.d/wpa_supplicant.conf.kurasave ]; then
-        WPASUPP_DBUS_POLKIT_CONFIG=/usr/share/dbus-1/system.d/wpa_supplicant.conf
-    fi
-    if [ -f "${WPASUPP_DBUS_POLKIT_CONFIG}.kurasave" ]; then
-        mv "${WPASUPP_DBUS_POLKIT_CONFIG}.kurasave" "${WPASUPP_DBUS_POLKIT_CONFIG}"
-    fi
+
 }
 
 INSTALL=YES
