@@ -623,16 +623,21 @@ public class NMSettingsConverter {
     public static Map<String, Variant<?>> buildPPPSettings(NetworkProperties props, String deviceId) {
         Map<String, Variant<?>> settings = new HashMap<>();
 
-        // The property is wrongly named in Kura's snapshot, it should be "net.interface.%s.config.lcpEchoInterval"
-        // we're keeping the typo for backward compatibility reasons.
+        // Retain the lpcEcho spelling used by existing Kura snapshots.
         Optional<Integer> lcpEchoInterval = props.getOpt(Integer.class, "net.interface.%s.config.lpcEchoInterval",
                 deviceId);
-        lcpEchoInterval.ifPresent(interval -> settings.put("lcp-echo-interval", new Variant<>(interval)));
-        // The property is wrongly named in Kura's snapshot, it should be "net.interface.%s.config.lcpEchoFailure"
-        // we're keeping the typo for backward compatibility reasons.
         Optional<Integer> lcpEchoFailure = props.getOpt(Integer.class, "net.interface.%s.config.lpcEchoFailure",
                 deviceId);
-        lcpEchoFailure.ifPresent(failure -> settings.put("lcp-echo-failure", new Variant<>(failure)));
+        int interval = lcpEchoInterval.orElse(0);
+        int failure = lcpEchoFailure.orElse(0);
+        if (interval < 0 || failure < 0) {
+            throw new IllegalArgumentException("PPP LCP echo settings must be non-negative");
+        }
+        if (failure > 0 && interval == 0) {
+            throw new IllegalArgumentException("PPP LCP echo failure requires a non-zero echo interval");
+        }
+        lcpEchoInterval.ifPresent(value -> settings.put("lcp-echo-interval", new Variant<>(new UInt32(value))));
+        lcpEchoFailure.ifPresent(value -> settings.put("lcp-echo-failure", new Variant<>(new UInt32(value))));
 
         Optional<String> authType = props.getOpt(String.class, "net.interface.%s.config.authType", deviceId);
         authType.ifPresent(authenticationType -> setAuthenticationType(authenticationType, settings));

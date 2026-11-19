@@ -1441,8 +1441,42 @@ public class NMSettingsConverterTest {
         whenBuildPPPSettingsIsRunWith(this.networkProperties, "ttyACM0");
 
         thenNoExceptionOccurred();
-        thenResultingMapContains("lcp-echo-interval", 30);
-        thenResultingMapContains("lcp-echo-failure", 5);
+        thenResultingMapContains("lcp-echo-interval", new UInt32(30));
+        thenResultingMapContains("lcp-echo-failure", new UInt32(5));
+    }
+
+    @Test
+    public void buildPPPSettingsShouldAllowExplicitlyDisabledEchoRequests() {
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoInterval", 0);
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoFailure", 0);
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+
+        whenBuildPPPSettingsIsRunWith(this.networkProperties, "ttyACM0");
+
+        thenNoExceptionOccurred();
+        thenResultingMapContains("lcp-echo-interval", new UInt32(0));
+        thenResultingMapContains("lcp-echo-failure", new UInt32(0));
+    }
+
+    @Test
+    public void buildPPPSettingsShouldRejectFailureWithoutAnEchoInterval() {
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoFailure", 5);
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+
+        whenBuildPPPSettingsIsRunWith(this.networkProperties, "ttyACM0");
+
+        thenExceptionOccurred(IllegalArgumentException.class);
+    }
+
+    @Test
+    public void buildPPPSettingsShouldRejectNegativeEchoValues() {
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoInterval", 30);
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoFailure", -1);
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+
+        whenBuildPPPSettingsIsRunWith(this.networkProperties, "ttyACM0");
+
+        thenExceptionOccurred(IllegalArgumentException.class);
     }
 
     @Test
