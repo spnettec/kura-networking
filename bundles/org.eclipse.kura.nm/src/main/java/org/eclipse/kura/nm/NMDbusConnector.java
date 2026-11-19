@@ -102,7 +102,7 @@ public class NMDbusConnector {
     private final DBusConnection dbusConnection;
     private final NetworkManagerDbusWrapper networkManager;
     private final ModemManagerDbusWrapper modemManager;
-    private final WpaSupplicantDbusWrapper wpaSupplicant;
+    private final NetworkManagerWirelessScan wirelessScan;
     private Optional<SystemService> optionalSystemService = Optional.empty();
 
     private Map<String, Object> cachedConfiguration = null;
@@ -119,7 +119,7 @@ public class NMDbusConnector {
         this.dbusConnection = Objects.requireNonNull(dbusConnection);
         this.networkManager = new NetworkManagerDbusWrapper(this.dbusConnection);
         this.modemManager = new ModemManagerDbusWrapper(this.dbusConnection);
-        this.wpaSupplicant = new WpaSupplicantDbusWrapper(this.dbusConnection);
+        this.wirelessScan = new NetworkManagerWirelessScan(this.dbusConnection);
         this.modemTaskManager = new ModemTaskManager(this.dbusConnection);
     }
 
@@ -294,7 +294,7 @@ public class NMDbusConnector {
                 break;
             case NM_DEVICE_TYPE_WIFI:
                 if (recompute) {
-                    wpaSupplicant.syncScan(interfaceId, MAX_SCAN_TIME_SECONDS);
+                    this.wirelessScan.refresh(interfaceId, device.get().getObjectPath(), MAX_SCAN_TIME_SECONDS);
                 }
 
                 networkInterfaceStatus = createWirelessStatus(interfaceId, commandExecutorService, device.get(),

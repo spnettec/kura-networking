@@ -33,8 +33,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import fi.w1.Wpa_supplicant1;
-import fi.w1.wpa_supplicant1.Interface;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -134,7 +132,6 @@ public class NMDbusConnectorTest {
 
     private static final String MM_MODEM_BUS_NAME = "org.freedesktop.ModemManager1.Modem";
     private final DBusConnection dbusConnection = mock(DBusConnection.class);
-    private final Wpa_supplicant1 mockedWpaSupplicant = mock(Wpa_supplicant1.class);
     private final NetworkManager mockedNetworkManager = mock(NetworkManager.class);
     private final ModemManager1 mockedModemManager = mock(ModemManager1.class);
     private final Settings mockedNetworkManagerSettings = mock(Settings.class);
@@ -150,7 +147,7 @@ public class NMDbusConnectorTest {
 
     private NetworkInterfaceStatus netInterface;
 
-    private Map<String, Interface> mockedInterfaces = new HashMap<>();
+    private final Map<String, Wireless> mockedWireless = new HashMap<>();
     private Map<String, Connection> mockedConnections = new HashMap<>();
     private List<DBusPath> mockedConnectionDbusPathList = new ArrayList<>();
 
@@ -1720,8 +1717,7 @@ public class NMDbusConnectorTest {
                         eq("org.freedesktop.ModemManager1"), eq("/org/freedesktop/ModemManager1"), any()))
                 .thenReturn(this.mockedModemManager);
 
-        when(this.dbusConnection.getRemoteObject(eq("fi.w1.wpa_supplicant1"), eq("/fi/w1/wpa_supplicant1"), any()))
-                .thenReturn(this.mockedWpaSupplicant);
+        when(this.dbusConnection.getDBusOwnerName(NetworkManagerWirelessScan.SERVICE)).thenReturn(":1.4");
 
         Properties nmProperties = mock(Properties.class);
         when(nmProperties.Get("org.freedesktop.NetworkManager", "Version")).thenReturn(basicNmVersion);
@@ -1835,21 +1831,6 @@ public class NMDbusConnectorTest {
 
         if (type == NMDeviceType.NM_DEVICE_TYPE_WIFI) {
             simulateIwCommandOutputs(interfaceId, mockedProperties1);
-            Interface mockedInterface = mock(Interface.class);
-
-            this.mockedInterfaces.put(interfaceId, mockedInterface);
-            doAnswer(invocation -> {
-                emit(new Interface.ScanDone("/mock/device/" + interfaceId, true));
-                return null;
-            }).when(mockedInterface).Scan(any());
-
-            DBusPath mockedInterfaceDbusPath = new DBusPath("/mock/device/" + interfaceId);
-
-            when(this.mockedWpaSupplicant.GetInterface(interfaceId)).thenReturn(mockedInterfaceDbusPath);
-
-            doReturn(mockedInterface)
-                    .when(this.dbusConnection)
-                    .getRemoteObject("fi.w1.wpa_supplicant1", mockedInterfaceDbusPath.getPath(), Interface.class);
         }
 
         if (type == NMDeviceType.NM_DEVICE_TYPE_ETHERNET) {
@@ -2493,7 +2474,7 @@ public class NMDbusConnectorTest {
     }
 
     private void thenScanIsTriggered(String interfaceId) {
-        verify(this.mockedInterfaces.get(interfaceId), times(1)).Scan(any());
+        verify(this.mockedWireless.get(interfaceId), times(1)).RequestScan(Map.of());
     }
 
     private void thenModemStatusHasCorrectValues(boolean hasBearers, boolean hasSims) {
@@ -2576,6 +2557,12 @@ public class NMDbusConnectorTest {
             throws IOException, DBusException {
         Wireless wirelessDevice = mock(Wireless.class);
         when(wirelessDevice.getObjectPath()).thenReturn("/mock/device/" + interfaceName);
+        this.mockedWireless.put(interfaceName, wirelessDevice);
+        doReturn(wirelessDevice).when(this.dbusConnection)
+                .getRemoteObject(":1.4", wirelessDevice.getObjectPath(), Wireless.class);
+        doReturn(preMockedProperties).when(this.dbusConnection)
+                .getRemoteObject(":1.4", wirelessDevice.getObjectPath(), Properties.class);
+        when(preMockedProperties.Get(NetworkManagerWirelessScan.WIRELESS, "LastScan")).thenReturn(5L, 6L);
 
         ExitStatus exitStatus = mock(ExitStatus.class);
         when(exitStatus.getExitCode()).thenReturn(1);
