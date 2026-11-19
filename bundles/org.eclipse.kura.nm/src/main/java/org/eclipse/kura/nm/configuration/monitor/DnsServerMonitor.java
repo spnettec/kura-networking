@@ -13,7 +13,6 @@
 package org.eclipse.kura.nm.configuration.monitor;
 
 import java.io.IOException;
-import java.net.UnknownHostException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -126,7 +125,7 @@ public class DnsServerMonitor {
         Set<NetworkPair<IP4Address>> allowedNetworks;
         try {
             allowedNetworks = getAllowedNetworks(new NetworkConfiguration(this.networkProperties.getProperties()));
-        } catch (UnknownHostException | KuraException | IllegalArgumentException e) {
+        } catch (IOException | KuraException | RuntimeException e) {
             logger.warn("Could not observe network configuration for the DNS proxy", e);
             return;
         }
