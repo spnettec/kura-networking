@@ -25,9 +25,9 @@ final class ModemResetClient {
     private ModemResetClient() {
     }
 
-    private record Operation(String target, String scope, UUID id) {
+    private record Operation(String action, String deviceId, String scope, UUID id) {
         DBusException unknown() {
-            return new DBusException("Modem reset outcome UNKNOWN (" + this.id + ", " + this.scope + ")");
+            return new DBusException("Modem operation outcome UNKNOWN (" + this.id + ", " + this.scope + ")");
         }
     }
 
@@ -37,38 +37,53 @@ final class ModemResetClient {
         }
     }
 
-    static synchronized void reset(String device, String deviceId) throws DBusException {
+    static void reset(String device, String deviceId) throws DBusException {
+        apply("reset", device, deviceId);
+    }
+
+    static void configureLocation(String device, String deviceId, boolean enabled, KuraModemGPSMode mode)
+            throws DBusException {
+        String action = !enabled ? "gps-disabled" : switch (mode) {
+            case KURA_MODEM_GPS_MODE_UNMANAGED -> "gps-unmanaged";
+            case KURA_MODEM_GPS_MODE_MANAGED_GPS -> "gps-managed";
+        };
+        apply(action, device, deviceId);
+    }
+
+    private static synchronized void apply(String action, String device, String deviceId) throws DBusException {
         if (!device.matches("/org/freedesktop/NetworkManager/Devices/[0-9]{1,10}")
                 || !deviceId.matches("[a-zA-Z0-9_.:@-]{1,96}")) {
             throw new DBusException("Invalid NetworkManager modem device");
         }
-        String target = device + ":" + deviceId;
         Operation original = pending;
         if (original != null) {
-            // Only query against the Root that admitted the original operation.
-            // Acknowledging its receipt consumes this scheduler invocation.
-            if (!target.equals(original.target())) {
-                throw original.unknown();
-            }
             Reply scope = execute("scope", original.id());
             if (!scope.hasProof() || !scope.proof().equals(original.scope())) {
                 throw original.unknown();
             }
             acknowledge(original, execute("outcome:" + original.scope(), original.id()));
-            return;
+            if (action.equals(original.action()) && deviceId.equals(original.deviceId())) {
+                return;
+            }
         }
 
-        Reply scope = execute("ready", READ_SCOPE);
+        boolean configuring = !action.equals("reset");
+        Reply scope = execute(configuring ? "ready-gps" : "ready", READ_SCOPE);
         if (!scope.hasProof()) {
-            throw new DBusException("Cannot admit a new paired modem reset");
+            throw new DBusException("Cannot admit a new paired modem operation");
         }
         UUID id = UUID.randomUUID();
-        Operation operation = new Operation(target, scope.proof(), id);
+        Operation operation = new Operation(action, deviceId, scope.proof(), id);
         pending = operation;
-        Reply result = execute("reset:" + operation.scope() + ":" + target, id);
+        Reply result = execute(action + ":" + operation.scope() + ":" + device + ":" + deviceId, id);
+        if (configuring && result.code() == 4) {
+            pending = null;
+            return;
+        }
         if (result.code() == 1) {
             pending = null;
-            throw new DBusException("Modem reset refused (" + id + ")");
+            throw new DBusException("Modem " + (configuring ? "location configuration" : "reset") + " refused (" + id
+                    + ")");
         }
         acknowledge(operation, result);
     }
@@ -86,7 +101,7 @@ final class ModemResetClient {
         try {
             process = new ProcessBuilder("/usr/bin/python3", "-I", "-B", SCRIPT, "client", action, id.toString())
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            if (process.waitFor(68, TimeUnit.SECONDS)) {
+            if (process.waitFor(108, TimeUnit.SECONDS)) {
                 try (var output = process.getInputStream()) {
                     return new Reply(process.exitValue(),
                             new String(output.readNBytes(66), StandardCharsets.US_ASCII).strip());

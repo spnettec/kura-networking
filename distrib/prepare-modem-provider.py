@@ -19,7 +19,7 @@ def write_cohort(jar, output, bundle, protocol, implementation, client, *, polic
     names = {'Modem': 'modemProtocol', 'Bind': 'bindProtocol',
              'Bind-Configuration': 'bindConfigurationProtocol', 'Bind-Outcome': 'bindOutcomeProtocol',
              'Dhcp': 'dhcpProtocol', 'Dhcp-Nm': 'dhcpNmProtocol', 'Wifi-Nm': 'wifiNmProtocol',
-             'Modem-Reset': 'modemResetProtocol'}
+             'Modem-Reset': 'modemResetProtocol', 'Modem-Location': 'modemLocationProtocol'}
     with jar.open('rb') as source:
         proof = {'schema': 1, names[protocol]: 1, 'provider': jar.name,
                  'sha256': file_digest(source, 'sha256').hexdigest()}
@@ -51,6 +51,7 @@ if __name__ == '__main__':
     parser.add_argument('--dhcp-nm-proof', type=Path)
     parser.add_argument('--wifi-nm-proof', type=Path)
     parser.add_argument('--modem-reset-proof', type=Path)
+    parser.add_argument('--modem-location-proof', type=Path)
     parser.add_argument('--wifi-policy', type=Path)
     args = parser.parse_args()
     if bool(args.wifi_nm_proof) != bool(args.wifi_policy) or (args.wifi_nm_proof and not args.dhcp_nm_jar):
@@ -100,4 +101,11 @@ if __name__ == '__main__':
                 raise ValueError('The scheduled ModemManager reset is missing the paired client')
         write_cohort(args.dhcp_nm_jar, args.modem_reset_proof, 'org.eclipse.kura.nm', 'Modem-Reset',
                      route + 'ModemResetClient.class', b'/opt/eclipse/kura/bin/kura_modem_reset.py')
+    if args.modem_location_proof:
+        route = 'org/eclipse/kura/nm/'
+        with ZipFile(args.dhcp_nm_jar) as archive:
+            if b'configureLocation' not in archive.read(route + 'NMDbusConnector.class'):
+                raise ValueError('The ModemManager GPS policy is missing the paired client')
+        write_cohort(args.dhcp_nm_jar, args.modem_location_proof, 'org.eclipse.kura.nm', 'Modem-Location',
+                     route + 'ModemResetClient.class', b'ready-gps')
     embed_preinst(args.preinst)

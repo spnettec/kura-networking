@@ -539,8 +539,7 @@ public class NMDbusConnector {
                     deviceId);
             Optional<String> gpsModeString = properties.getOpt(String.class, "net.interface.%s.config.gpsMode",
                     deviceId);
-            Optional<String> mmDbusPath = this.networkManager.getModemManagerDbusPath(device.get().getObjectPath());
-            this.modemManager.setGPS(mmDbusPath, enableGPS, gpsModeString);
+            configureModemLocation(device.get(), deviceId, enableGPS.orElse(false), gpsModeString);
         }
 
     }
@@ -715,8 +714,7 @@ public class NMDbusConnector {
         disable(optDevice, deviceId);
 
         if (deviceType == NMDeviceType.NM_DEVICE_TYPE_MODEM) {
-            Optional<String> mmDbusPath = this.networkManager.getModemManagerDbusPath(device.getObjectPath());
-            this.modemManager.setGPS(mmDbusPath, Optional.of(false), Optional.empty());
+            configureModemLocation(device, deviceId, false, Optional.empty());
         }
     }
 
@@ -844,6 +842,16 @@ public class NMDbusConnector {
     public boolean isConnectionActivated(Device device) throws DBusException {
         NMDeviceState deviceState = this.networkManager.getDeviceState(device);
         return NMDeviceState.NM_DEVICE_STATE_ACTIVATED.equals(deviceState);
+    }
+
+    void configureModemLocation(Device device, String deviceId, boolean enabled, Optional<String> mode)
+            throws DBusException {
+        if (getNMModemPath(device).isEmpty()) {
+            logger.warn("Cannot retrieve MM.Modem from NM.Modem. Skipping GPS configuration.");
+            return;
+        }
+        var desired = mode.map(KuraModemGPSMode::fromString).orElse(KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
+        ModemResetClient.configureLocation(device.getObjectPath(), deviceId, enabled, desired);
     }
 
     void resetModem(Device device, String deviceId) throws DBusException {
