@@ -239,12 +239,26 @@ public abstract class LinuxDnsServer {
             logger.warn("Set DNS server configuration to null");
         }
         if (dnsServerConfig instanceof DnsServerConfigIP4) {
-            this.dnsServerConfigIP4 = (DnsServerConfigIP4) dnsServerConfig;
+            rememberConfiguration((DnsServerConfigIP4) dnsServerConfig);
         }
         try {
             writeConfig();
         } catch (IOException e) {
             logger.error("Error persisting DNS server config.", e);
+        }
+    }
+
+    protected void rememberConfiguration(DnsServerConfigIP4 committed) {
+        this.dnsServerConfigIP4 = committed;
+    }
+
+    public static NetworkPair<IP4Address> canonicalNetwork(NetworkPair<IP4Address> pair) {
+        SubnetUtils subnet = new SubnetUtils(pair.toString());
+        try {
+            return new NetworkPair<>((IP4Address) IPAddress.parseHostAddress(subnet.getInfo().getNetworkAddress()),
+                    pair.getPrefix());
+        } catch (UnknownHostException e) {
+            throw new IllegalArgumentException("Invalid IPv4 network", e);
         }
     }
 
@@ -298,11 +312,7 @@ public abstract class LinuxDnsServer {
 
         Set<NetworkPair<IP4Address>> allowedNetworks = this.dnsServerConfigIP4.getAllowedNetworks();
         for (NetworkPair<IP4Address> pair : allowedNetworks) {
-            SubnetUtils ip = new SubnetUtils(pair.getIpAddress().getHostAddress() + "/" + pair.getPrefix());
-            sb.append(ip.getInfo().getNetworkAddress()) //
-                    .append("/") //
-                    .append(pair.getPrefix()) //
-                    .append(";");
+            sb.append(canonicalNetwork(pair)).append(";");
         }
         sb.append("};\n");
         sb.append("\tmax-cache-ttl 30;\n");

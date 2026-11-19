@@ -16,16 +16,23 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.eclipse.kura.KuraErrorCode;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.executor.Command;
 import org.eclipse.kura.executor.CommandStatus;
+import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
 import org.eclipse.kura.linux.net.dns.LinuxDnsServer;
+import org.eclipse.kura.net.IP4Address;
+import org.eclipse.kura.net.NetworkPair;
+import org.eclipse.kura.net.dns.DnsServerConfig;
+import org.eclipse.kura.net.dns.DnsServerConfigIP4;
 import org.eclipse.kura.net.dns.DnsServerService;
 
-public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerService {
+public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerService, DnsServerConfigurationApplier {
 
     private static final String BIND9_COMMAND = "bind9";
     private static final String NAMED_COMMAND = "named";
@@ -36,8 +43,11 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
 
     private static final Path BIND_COHORT = Path.of("/usr/libexec/kura-bind-service/cohort.json");
 
+    private static final Path BIND_CONFIGURATION = BIND_COHORT.resolveSibling("kura_bind_config.py");
+
     private final String dnsCommand;
     private final boolean useBindBroker;
+    private final boolean useConfigurationBroker;
     private UUID unresolvedBindRequest;
 
     public LinuxDnsServerSystemD() throws KuraException {
@@ -52,6 +62,7 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         // Select the installed protocol once. A failed request must never fall
         // back to the legacy systemctl path on the same installation.
         this.useBindBroker = Files.exists(BIND_COHORT, LinkOption.NOFOLLOW_LINKS);
+        this.useConfigurationBroker = Files.exists(BIND_CONFIGURATION, LinkOption.NOFOLLOW_LINKS);
     }
 
     @Override
@@ -90,6 +101,45 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         }
     }
 
+    @Override
+    public void setConfig(DnsServerConfig config) {
+        if (!this.useConfigurationBroker) {
+            super.setConfig(config);
+            return;
+        }
+        if (!(config instanceof DnsServerConfigIP4 ipv4)) {
+            throw new IllegalArgumentException("BIND requires an IPv4 resolver configuration");
+        }
+        try {
+            configure(ipv4, "keep");
+        } catch (KuraException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public void applyConfiguration(DnsServerConfigIP4 config, boolean enabled) throws KuraException {
+        if (this.useConfigurationBroker) {
+            configure(config, enabled ? "enable" : "disable");
+            return;
+        }
+        stop();
+        super.setConfig(config);
+        if (enabled) {
+            start();
+        }
+    }
+
+    private synchronized void configure(DnsServerConfigIP4 config, String mode) throws KuraException {
+        Set<IP4Address> forwarders = Set.copyOf(config.getForwarders());
+        Set<NetworkPair<IP4Address>> networks = config.getAllowedNetworks().stream().map(LinuxDnsServer::canonicalNetwork)
+                .collect(Collectors.toUnmodifiableSet());
+        String addresses = forwarders.stream().map(IP4Address::getHostAddress).sorted().collect(Collectors.joining(","));
+        String prefixes = networks.stream().map(NetworkPair::toString).sorted().collect(Collectors.joining(","));
+        changeBindService("configure:" + mode + ":" + addresses + ":" + prefixes);
+        rememberConfiguration(new DnsServerConfigIP4(forwarders, networks));
+    }
+
     private synchronized void changeBindService(String action) throws KuraException {
         if (this.unresolvedBindRequest != null) {
             throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR,
@@ -106,15 +156,16 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         }
         if (!status.getExitStatus().isSuccessful()) {
             String outcome = exitCode == 1 ? "REFUSED" : "UNKNOWN";
+            String verb = action.startsWith("configure:") ? "configure" : action;
             throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR,
-                    "BIND " + action + " " + outcome + " (" + id + ")");
+                    "BIND " + verb + " " + outcome + " (" + id + ")");
         }
     }
 
     private CommandStatus bindCommand(String action, UUID id) {
         Command command = new Command(new String[] { "/usr/bin/python3", "-I", "-B", BIND_CLIENT.toString(),
                 "client", action, id.toString() });
-        command.setTimeout(48);
+        command.setTimeout(action.startsWith("configure:") ? 65 : 48);
         return getCommandExecutorService().execute(command);
     }
 

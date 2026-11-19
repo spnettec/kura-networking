@@ -29,6 +29,8 @@ import org.eclipse.kura.linux.net.util.LinuxNetworkUtil;
 import org.eclipse.kura.net.IP4Address;
 import org.eclipse.kura.net.IP6Address;
 import org.eclipse.kura.net.IPAddress;
+import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
+import org.eclipse.kura.linux.net.dns.LinuxDnsServer;
 import org.eclipse.kura.net.NetConfig;
 import org.eclipse.kura.net.NetInterfaceAddressConfig;
 import org.eclipse.kura.net.NetInterfaceConfig;
@@ -244,6 +246,10 @@ public class DnsServerMonitor {
     protected void reconfigureDNSProxy(DnsServerConfigIP4 dnsServerConfigIP4) {
         try {
 
+            if (this.dnsServerService instanceof DnsServerConfigurationApplier applier) {
+                applier.applyConfiguration(dnsServerConfigIP4, this.enabled);
+                return;
+            }
             logger.debug("Disabling DNS proxy");
             this.dnsServerService.stop();
 
