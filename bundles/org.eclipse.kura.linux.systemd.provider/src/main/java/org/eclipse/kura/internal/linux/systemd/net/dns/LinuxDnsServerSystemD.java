@@ -80,6 +80,15 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
     }
 
     @Override
+    protected void activate() {
+        if (!supportsDualStackLan()) {
+            super.activate();
+        }
+        // The broker owns the dual-stack file and its publication history.
+        // Only an acknowledged write populates this provider's runtime model.
+    }
+
+    @Override
     public boolean isRunning() {
         if (!this.useBindBroker) {
             return super.isRunning();
