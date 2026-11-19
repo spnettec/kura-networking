@@ -13,6 +13,8 @@
 package org.eclipse.kura.linux.net.iptables;
 
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
 import java.util.Set;
 
 import org.eclipse.kura.executor.CommandExecutorService;
@@ -102,6 +104,17 @@ public class IptablesConfigIPv6 extends IptablesConfig {
     @Override
     protected String[] getAllowIcmp() {
         return ALLOW_ICMP_IPV6;
+    }
+
+    @Override
+    Set<String> effectiveAdditionalFilterRules() {
+        Set<String> rules = super.effectiveAdditionalFilterRules();
+        if (allowIcmp()) {
+            // The IPv6 threat provider supplies the same terminal accepts. The
+            // built-in rules are emitted first, so those exact copies are unreachable.
+            rules.removeAll(List.of(getAllowIcmp()));
+        }
+        return rules;
     }
 
     @Override

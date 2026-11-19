@@ -79,7 +79,7 @@ public abstract class AbstractLinuxFirewall {
             var nat=automatic.stream().map(row->new org.eclipse.kura.net.transaction.NetworkWriterStateService.AutomaticNat(
                     row.getSourceInterface(),row.getDestinationInterface(),row.isMasquerade())).toList();
             return new org.eclipse.kura.net.transaction.NetworkWriterStateService.LegacyFirewallFamily(family,this.modelInstanceId,
-                    this.allowIcmp,copy.renderKuraChains(),managed,LegacyFirewallModel.properties("ipv6".equals(family),locals,forwards,manual),nat,java.util.Map.of("filter",List.copyOf(this.additionalFilterRules),
+                    this.allowIcmp,copy.renderKuraChains(),managed,LegacyFirewallModel.properties("ipv6".equals(family),locals,forwards,manual),nat,java.util.Map.of("filter",List.copyOf(copy.effectiveAdditionalFilterRules()),
                     "nat",List.copyOf(this.additionalNatRules),"mangle",List.copyOf(this.additionalMangleRules)),
                     manual.stream().map(row->row.getRuleType()==null?RuleType.GENERIC.name():row.getRuleType().name()).toList(),
                     forwards.stream().map(PortForwardRule::originalDestinationPrefix).toList());

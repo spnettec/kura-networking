@@ -170,6 +170,10 @@ public class IptablesConfig extends IptablesConfigConstants {
         this.additionalFilterRules = additionalFilterRules;
     }
 
+    Set<String> effectiveAdditionalFilterRules() {
+        return new LinkedHashSet<>(this.additionalFilterRules);
+    }
+
     public Set<String> getAdditionalNatRules() {
         return this.additionalNatRules;
     }
@@ -616,7 +620,7 @@ public class IptablesConfig extends IptablesConfigConstants {
     }
 
     private void writeAdditionalRulesToFilterTable(PrintWriter writer) {
-        for (String filterRule : this.additionalFilterRules) {
+        for (String filterRule : effectiveAdditionalFilterRules()) {
             if (writer == null) {
                 CommandStatus status = execute((getIptablesCommand() + " -t " + FILTER + " " + filterRule));
                 if (!status.getExitStatus().isSuccessful()) {

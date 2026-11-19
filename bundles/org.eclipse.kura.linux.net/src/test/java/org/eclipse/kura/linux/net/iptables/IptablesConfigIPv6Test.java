@@ -17,6 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -32,6 +36,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 import org.eclipse.kura.KuraIOException;
+import org.eclipse.kura.executor.Command;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -129,6 +134,42 @@ public class IptablesConfigIPv6Test extends FirewallTestUtils {
 
         thenNoIPv6IcmpAcceptRulesArePresent();
         thenNoExceptionOccurred();
+    }
+
+    @Test
+    void publishesEachBuiltInIcmpRuleOnceAndKeepsDistinctThreatRules() {
+        var config = new IptablesConfigIPv6(this.executorServiceMock);
+        String builtIn = EXPECTED_IPV6_ICMP_RULES[0];
+        String distinct = builtIn.replace("-p ", "-s fe80::/10 -p ");
+        Set<String> additional = new LinkedHashSet<>();
+        additional.add(builtIn);
+        additional.add(distinct);
+        config.setAdditionalFilterRules(additional);
+
+        config.setAllowIcmp(true);
+        assertEquals(Set.of(distinct), config.effectiveAdditionalFilterRules());
+        assertEquals(1, config.renderKuraChains().lines().filter(builtIn::equals).count());
+        assertEquals(1, config.renderKuraChains().lines().filter(distinct::equals).count());
+        config.applyRules();
+        assertPublishedOnce(builtIn);
+        assertPublishedOnce(distinct);
+
+        clearInvocations(this.executorServiceMock);
+        config.setAllowIcmp(false);
+        assertEquals(additional, config.effectiveAdditionalFilterRules());
+        assertEquals(1, config.renderKuraChains().lines().filter(builtIn::equals).count());
+        config.applyRules();
+        assertPublishedOnce(builtIn);
+        assertPublishedOnce(distinct);
+    }
+
+    private void assertPublishedOnce(String rule) {
+        var builtInCommand = new Command(("ip6tables " + rule + " -t filter").split(" "));
+        builtInCommand.setExecuteInAShell(true);
+        var additionalCommand = new Command(("ip6tables -t filter " + rule).split(" "));
+        additionalCommand.setExecuteInAShell(true);
+        verify(this.executorServiceMock, times(1))
+                .execute(argThat(command -> builtInCommand.equals(command) || additionalCommand.equals(command)));
     }
 
     @Test
