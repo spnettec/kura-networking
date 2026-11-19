@@ -192,7 +192,8 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
 
         this.linuxNetworkUtil = new LinuxNetworkUtil(this.commandExecutorService);
         this.dhcpServerMonitor = new DhcpServerMonitor(this.commandExecutorService);
-        this.dnsServerMonitor = new DnsServerMonitor(this.commandExecutorService, this.dnsServer::get);
+        this.dnsServerMonitor = new DnsServerMonitor(this.commandExecutorService, this.dnsServer::get,
+                this.nmDbusConnector);
 
         if (Objects.nonNull(this.nmDbusConnector)) {
             try {

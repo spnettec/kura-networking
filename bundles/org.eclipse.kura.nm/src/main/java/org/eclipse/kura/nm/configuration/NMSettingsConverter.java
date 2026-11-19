@@ -352,6 +352,15 @@ public class NMSettingsConverter {
 
         KuraIp6ConfigurationMethod ip6ConfigMethod = getIp6ConfigMethod(props, deviceId);
 
+        if (ip6ConfigMethod == KuraIp6ConfigurationMethod.SHARED) {
+            if (ip6Status != KuraIpStatus.ENABLEDLAN) {
+                throw new IllegalArgumentException("Shared IPv6 requires a LAN interface");
+            }
+            settings.put(NM_SETTINGS_IPV6_METHOD, new Variant<>("shared"));
+            configureIp6Mtu(props, deviceId, nmVersion, settings);
+            return settings;
+        }
+
         if (ip6ConfigMethod.equals(KuraIp6ConfigurationMethod.AUTO)) {
             configureIp6MethodAuto(props, deviceId, settings);
 

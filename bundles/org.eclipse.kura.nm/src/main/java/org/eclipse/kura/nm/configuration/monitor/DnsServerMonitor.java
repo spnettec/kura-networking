@@ -47,8 +47,11 @@ import org.eclipse.kura.net.dhcp.DhcpServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfigIP4;
 import org.eclipse.kura.net.dns.DnsServerService;
+import org.eclipse.kura.net.configuration.NetworkConfigurationServiceCommon;
+import org.eclipse.kura.nm.NMDbusConnector;
 import org.eclipse.kura.nm.NetworkOwnership;
 import org.eclipse.kura.nm.NetworkProperties;
+import org.freedesktop.dbus.exceptions.DBusException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,6 +60,7 @@ public class DnsServerMonitor {
     private static final Logger logger = LoggerFactory.getLogger(DnsServerMonitor.class);
 
     private static final long THREAD_INTERVAL = 60000;
+    private static final long DELEGATED_PREFIX_INTERVAL = 5000;
     private static final long THREAD_TERMINATION_TOUT = 60; // in seconds
     private static final Set<String> LOCAL_RESOLVER_STUBS = Set.of("127.0.0.1", "127.0.0.53", "127.0.0.54");
     private Future<?> monitorTask;
@@ -65,6 +69,7 @@ public class DnsServerMonitor {
     private final LinuxDns dnsUtil = LinuxDns.getInstance();
 
     private final Supplier<DnsServerService> dnsServerProvider;
+    private final NMDbusConnector networkManager;
     private DnsServerService previousDnsServer;
     private final CommandExecutorService executorService;
     private NetworkProperties networkProperties;
@@ -76,7 +81,13 @@ public class DnsServerMonitor {
     }
 
     public DnsServerMonitor(CommandExecutorService executorService, Supplier<DnsServerService> dnsServerProvider) {
+        this(executorService, dnsServerProvider, null);
+    }
+
+    public DnsServerMonitor(CommandExecutorService executorService, Supplier<DnsServerService> dnsServerProvider,
+            NMDbusConnector networkManager) {
         this.dnsServerProvider = dnsServerProvider;
+        this.networkManager = networkManager;
         this.executorService = executorService;
 
         this.linuxNetworkUtil = new LinuxNetworkUtil(this.executorService);
@@ -94,8 +105,15 @@ public class DnsServerMonitor {
             return t;
         });
 
-        this.monitorTask = this.executor.scheduleWithFixedDelay(this::monitorDnsServerStatus, 0, THREAD_INTERVAL,
+        long interval = hasDelegatedDnsLan() ? DELEGATED_PREFIX_INTERVAL : THREAD_INTERVAL;
+        this.monitorTask = this.executor.scheduleWithFixedDelay(this::monitorDnsServerStatus, 0, interval,
                 TimeUnit.MILLISECONDS);
+    }
+
+    private boolean hasDelegatedDnsLan() {
+        return this.networkProperties != null && NetworkConfigurationServiceCommon
+                .getNetworkInterfaceNamesInConfig(this.networkProperties.getProperties()).stream()
+                .anyMatch(name -> isEnabledIpv6DnsLan(name) && ipv6AddressMethod(name).equals("netIPv6MethodShared"));
     }
 
     public void stop() {
@@ -155,14 +173,14 @@ public class DnsServerMonitor {
                                 .map(IP4Address.class::cast).collect(Collectors.toUnmodifiableSet());
                 manageDnsProxies(dnsServer, forwarders, allowedNetworks);
             }
-        } catch (IOException | KuraException | RuntimeException e) {
+        } catch (IOException | KuraException | DBusException | RuntimeException e) {
             logger.warn("Could not reconcile the LAN DNS proxy", e);
         }
     }
 
     private void manageDualStackDnsProxy(NetworkConfiguration networkConfiguration,
             Set<NetworkPair<IP4Address>> allowedIpv4, DnsServerConfigurationApplier applier)
-            throws IOException, KuraException {
+            throws IOException, KuraException, DBusException {
         Set<NetworkPrefix> networks = new HashSet<>();
         for (NetworkPair<IP4Address> prefix : allowedIpv4) {
             networks.add(new NetworkPrefix(prefix.getIpAddress(), prefix.getPrefix()));
@@ -187,17 +205,34 @@ public class DnsServerMonitor {
         return !address.isAnyLocalAddress() && !address.isMulticastAddress();
     }
 
-    private void addIpv6DnsLan(NetInterfaceConfig<?> config, Set<NetworkPrefix> networks) throws IOException {
+    private boolean isEnabledIpv6DnsLan(String name) {
+        return this.networkProperties.getOpt(Boolean.class, "net.interface.%s.config.ip6.dnsProxy.enabled", name)
+                .orElse(false)
+                && this.networkProperties.getOpt(String.class, "net.interface.%s.config.ip6.status", name)
+                        .filter(NetInterfaceStatus.netIPv6StatusEnabledLAN.name()::equals).isPresent();
+    }
+
+    private String ipv6AddressMethod(String name) {
+        return this.networkProperties.getOpt(String.class, "net.interface.%s.config.ip6.address.method", name)
+                .orElse("");
+    }
+
+    private void addIpv6DnsLan(NetInterfaceConfig<?> config, Set<NetworkPrefix> networks)
+            throws IOException, DBusException {
         String name = config.getName();
         if (!(isSupportedInterfaceType(config) || config.getType() == NetInterfaceType.VLAN)
-                || !this.networkProperties.getOpt(Boolean.class, "net.interface.%s.config.ip6.dnsProxy.enabled", name)
-                        .orElse(false)
-                || !this.networkProperties.getOpt(String.class, "net.interface.%s.config.ip6.status", name)
-                        .filter(NetInterfaceStatus.netIPv6StatusEnabledLAN.name()::equals).isPresent()) {
+                || !isEnabledIpv6DnsLan(name)) {
             return;
         }
-        if (!this.networkProperties.getOpt(String.class, "net.interface.%s.config.ip6.address.method", name)
-                .filter("netIPv6MethodManual"::equals).isPresent()) {
+        String method = ipv6AddressMethod(name);
+        if (method.equals("netIPv6MethodShared")) {
+            if (this.networkManager == null) {
+                throw new IOException("NetworkManager unavailable while observing the shared IPv6 LAN");
+            }
+            networks.addAll(this.networkManager.getActiveSharedIpv6Networks(name));
+            return;
+        }
+        if (!method.equals("netIPv6MethodManual")) {
             return;
         }
         String address = this.networkProperties.get(String.class, "net.interface.%s.config.ip6.address", name);

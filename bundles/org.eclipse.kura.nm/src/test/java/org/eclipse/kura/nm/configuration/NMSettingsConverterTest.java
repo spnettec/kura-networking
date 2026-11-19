@@ -510,6 +510,22 @@ public class NMSettingsConverterTest {
     }
 
     @Test
+    void sharedModeUsesNetworkManagerDelegationOnlyOnLan() {
+        givenMapWith("net.interface.wlan0.config.ip6.address.method", "netIPv6MethodShared");
+        givenMapWith("net.interface.wlan0.config.ip6.status", "netIPv6StatusEnabledLAN");
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+
+        whenBuildIpv6SettingsIsRunWith(this.networkProperties, "wlan0", this.nmVersion);
+        thenNoExceptionOccurred();
+        thenResultingMapContains("method", "shared");
+
+        givenMapWith("net.interface.wlan0.config.ip6.status", "netIPv6StatusEnabledWAN");
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+        assertThrows(IllegalArgumentException.class,
+                () -> NMSettingsConverter.buildIpv6Settings(this.networkProperties, "wlan0", this.nmVersion));
+    }
+
+    @Test
     public void buildIpv6SettingsShouldWorkWhenGivenExpectedMapWithManualEnableAndEnabledForLan() {
 
         givenMapWith("net.interface.wlan0.config.ip6.address.method", "netIPv6MethodManual");

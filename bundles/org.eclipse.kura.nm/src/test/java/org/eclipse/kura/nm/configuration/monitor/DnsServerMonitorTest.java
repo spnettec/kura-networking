@@ -50,6 +50,7 @@ import org.eclipse.kura.net.NetworkPair;
 import org.eclipse.kura.net.dhcp.DhcpServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfigIP4;
 import org.eclipse.kura.net.dns.DnsServerService;
+import org.eclipse.kura.nm.NMDbusConnector;
 import org.eclipse.kura.nm.NetworkProperties;
 import org.eclipse.kura.nm.ScheduledTasks;
 import org.junit.jupiter.api.AfterEach;
@@ -265,6 +266,42 @@ public class DnsServerMonitorTest {
 
         when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(address)));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyDualStackLanConfiguration(new DualStackDnsConfiguration(Set.of(), Set.of()));
+    }
+
+    @Test
+    void reconcilesOnlyNewlyObservedDelegationChangesAndPreservesStateOnReadFailure() throws Exception {
+        givenNetworkProperties(false);
+        var properties = this.networkProperties.getProperties();
+        properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledLAN");
+        properties.put("net.interface.eth0.config.ip6.address.method", "netIPv6MethodShared");
+        properties.put("net.interface.eth0.config.ip6.dnsProxy.enabled", true);
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        NMDbusConnector manager = mock(NMDbusConnector.class);
+        this.monitor = new DnsServerMonitor(mock(CommandExecutorService.class), () -> service, manager);
+        this.monitor.setNetworkProperties(this.networkProperties);
+        var upstream = DnsResolver.parse("192.0.2.10");
+        var oldPrefix = new NetworkPrefix(IPAddress.parseHostAddress("fd40:10::1"), (short) 64);
+        var newPrefix = new NetworkPrefix(IPAddress.parseHostAddress("fd40:20::1"), (short) 64);
+        var original = new DualStackDnsConfiguration(Set.of(upstream), Set.of(oldPrefix));
+        var changed = new DualStackDnsConfiguration(Set.of(upstream), Set.of(newPrefix));
+        when(manager.getActiveSharedIpv6Networks("eth0")).thenReturn(Set.of(oldPrefix), Set.of(oldPrefix))
+                .thenThrow(new IOException("delegation observation raced"))
+                .thenReturn(Set.of(newPrefix), Set.of());
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).applyDualStackLanConfiguration(original);
+        when(applier.getDualStackLanConfiguration()).thenReturn(original);
+        this.scheduledTasks.advance(Duration.ofSeconds(10));
+        verify(applier).applyDualStackLanConfiguration(original);
+
+        this.scheduledTasks.advance(Duration.ofSeconds(5));
+        verify(applier).applyDualStackLanConfiguration(changed);
+        when(applier.getDualStackLanConfiguration()).thenReturn(changed);
+        this.scheduledTasks.advance(Duration.ofSeconds(5));
         verify(applier).applyDualStackLanConfiguration(new DualStackDnsConfiguration(Set.of(), Set.of()));
     }
 

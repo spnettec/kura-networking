@@ -15,8 +15,13 @@ package org.eclipse.kura.nm;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.io.IOException;
+import java.net.NetworkInterface;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +37,10 @@ import java.util.concurrent.TimeoutException;
 
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration.NetworkPrefix;
 import org.eclipse.kura.linux.net.util.IwCapabilityTool;
+import org.eclipse.kura.net.IP6Address;
+import org.eclipse.kura.net.IPAddress;
 import org.eclipse.kura.net.status.NetworkInterfaceStatus;
 import org.eclipse.kura.net.wifi.WifiChannel;
 import org.eclipse.kura.net.wifi.WifiMode;
@@ -77,6 +85,7 @@ public class NMDbusConnector {
     private static final Logger logger = LoggerFactory.getLogger(NMDbusConnector.class);
 
     private static final String NM_BUS_NAME = "org.freedesktop.NetworkManager";
+    private static final String NM_BUS_PATH = "/org/freedesktop/NetworkManager";
     private static final String NM_DEVICE_BUS_NAME = "org.freedesktop.NetworkManager.Device";
     private static final String NM_DEVICE_WIRELESS_BUS_NAME = "org.freedesktop.NetworkManager.Device.Wireless";
     private static final String NM_DEVICE_VLAN_BUS_NAME = "org.freedesktop.NetworkManager.Device.Vlan";
@@ -85,6 +94,8 @@ public class NMDbusConnector {
     private static final String NM_DEVICE_PROPERTY_INTERFACE = "Interface";
     private static final String NM_DEVICE_PROPERTY_IP4CONFIG = "Ip4Config";
     private static final String NM_DEVICE_PROPERTY_IP6CONFIG = "Ip6Config";
+    private static final String NM_IP6_CONFIG_BUS_NAME = "org.freedesktop.NetworkManager.IP6Config";
+    private static final Path KERNEL_IPV6_ADDRESSES = Path.of("/proc/net/if_inet6");
 
     private static final List<NMDeviceType> CONFIGURATION_SUPPORTED_DEVICE_TYPES = Arrays.asList(
             NMDeviceType.NM_DEVICE_TYPE_VETH, NMDeviceType.NM_DEVICE_TYPE_ETHERNET, NMDeviceType.NM_DEVICE_TYPE_WIFI,
@@ -287,6 +298,94 @@ public class NMDbusConnector {
             throw new DBusException("Missing or invalid NetworkManager property " + key);
         }
         return type.cast(value.getValue());
+    }
+
+    public Set<NetworkPrefix> getActiveSharedIpv6Networks(String name) throws DBusException, IOException {
+        String owner = this.dbusConnection.getDBusOwnerName(NM_BUS_NAME);
+        NetworkManager manager = this.dbusConnection.getRemoteObject(owner, NM_BUS_PATH, NetworkManager.class);
+        for (DBusPath devicePath : manager.GetAllDevices()) {
+            Properties deviceProperties = this.dbusConnection.getRemoteObject(owner, devicePath.getPath(),
+                    Properties.class);
+            Map<String, Variant<?>> initial = deviceProperties.GetAll(NM_DEVICE_BUS_NAME);
+            if (!name.equals(requiredProperty(initial, "Interface", String.class))) {
+                continue;
+            }
+            Set<NetworkPrefix> result = readSharedNetworks(owner, devicePath, deviceProperties, initial, name);
+            if (!owner.equals(this.dbusConnection.getDBusOwnerName(NM_BUS_NAME))) {
+                throw new DBusException("NetworkManager changed while observing delegated IPv6 networks");
+            }
+            return result;
+        }
+        if (!owner.equals(this.dbusConnection.getDBusOwnerName(NM_BUS_NAME))) {
+            throw new DBusException("NetworkManager changed while observing delegated IPv6 networks");
+        }
+        return Set.of();
+    }
+
+    private Set<NetworkPrefix> readSharedNetworks(String owner, DBusPath path, Properties properties,
+            Map<String, Variant<?>> initial, String name) throws DBusException, IOException {
+        if (NMDeviceState.fromUInt32(requiredProperty(initial, "State", UInt32.class))
+                != NMDeviceState.NM_DEVICE_STATE_ACTIVATED) {
+            return Set.of();
+        }
+        DBusPath config = requiredProperty(initial, "Ip6Config", DBusPath.class);
+        if ("/".equals(config.getPath())) {
+            return Set.of();
+        }
+        if (!name.equals(requiredProperty(initial, "IpInterface", String.class))
+                || !config.getPath().matches("/org/freedesktop/NetworkManager/IP6Config/[0-9]+")) {
+            throw new DBusException("Invalid active IPv6 LAN association");
+        }
+        Device device = this.dbusConnection.getRemoteObject(owner, path.getPath(), Device.class);
+        var applied = device.GetAppliedConnection(new UInt32(0));
+        var ipv6 = applied.getConnection().getOrDefault("ipv6", Map.of());
+        var connection = applied.getConnection().getOrDefault("connection", Map.of());
+        if (!"shared".equals(requiredProperty(ipv6, "method", String.class))
+                || !("kura-" + name + "-connection").equals(requiredProperty(connection, "id", String.class))) {
+            return Set.of();
+        }
+
+        Properties ipv6Properties = this.dbusConnection.getRemoteObject(owner, config.getPath(), Properties.class);
+        Set<IP6Address> addresses = readSharedAddresses(ipv6Properties);
+        NetworkInterface nic = NetworkInterface.getByName(name);
+        if (nic == null) {
+            throw new IOException("Active IPv6 LAN disappeared while observing delegated prefixes");
+        }
+        Set<NetworkPrefix> result = DelegatedIpv6Networks.preferred(name, nic.getIndex(), addresses,
+                Files.readAllLines(KERNEL_IPV6_ADDRESSES));
+        NetworkInterface currentNic = NetworkInterface.getByName(name);
+        var current = properties.GetAll(NM_DEVICE_BUS_NAME);
+        for (String field : List.of("Interface", "IpInterface", "State", "Ip6Config", "ActiveConnection")) {
+            if (!Objects.equals(initial.get(field), current.get(field))) {
+                throw new DBusException("IPv6 LAN changed while observing delegated prefixes");
+            }
+        }
+        if (currentNic == null || currentNic.getIndex() != nic.getIndex()
+                || !Objects.equals(applied.getVersionId(), device.GetAppliedConnection(new UInt32(0)).getVersionId())
+                || !addresses.equals(readSharedAddresses(ipv6Properties))) {
+            throw new DBusException("IPv6 LAN changed while observing delegated prefixes");
+        }
+        return result;
+    }
+
+    private static Set<IP6Address> readSharedAddresses(Properties ip6Properties) throws DBusException, IOException {
+        Object raw = ip6Properties.Get(NM_IP6_CONFIG_BUS_NAME, "AddressData");
+        if (!(raw instanceof List<?> addressData)) {
+            throw new DBusException("Could not observe NetworkManager's IPv6 addresses");
+        }
+        Set<IP6Address> addresses = new HashSet<>();
+        for (Object value : addressData) {
+            if (!(value instanceof Map<?, ?> address)
+                    || !(address.get("address") instanceof Variant<?> text) || !(text.getValue() instanceof String host)
+                    || !(address.get("prefix") instanceof Variant<?> length) || !(length.getValue() instanceof UInt32 bits)
+                    || !(IPAddress.parseHostAddress(host) instanceof IP6Address ip)) {
+                throw new DBusException("Invalid NetworkManager IPv6 address");
+            }
+            if (DelegatedIpv6Networks.isSharedRouterAddress(ip, bits.intValue())) {
+                addresses.add(ip);
+            }
+        }
+        return addresses;
     }
 
     private Optional<Device> getNetworkManagerDeviceByInterfaceId(String interfaceId) throws DBusException {
