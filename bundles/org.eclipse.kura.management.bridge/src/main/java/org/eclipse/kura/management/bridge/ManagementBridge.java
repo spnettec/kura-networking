@@ -239,7 +239,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 methods.add("kura.configuration.get");
                 methods.add("kura.network.roles");
                 methods.add("kura.firewall.source");
-                if(this.networkWriter!=null)methods.add("kura.firewall.origin");
+                // DS can bind the writer after registration. The handler
+                // checks the current provider and its identity on every read.
+                methods.add("kura.firewall.origin");
                 methods.add("kura.network.fence");
                 methods.add("kura.network.owner");
                 methods.add("kura.network.template.export");

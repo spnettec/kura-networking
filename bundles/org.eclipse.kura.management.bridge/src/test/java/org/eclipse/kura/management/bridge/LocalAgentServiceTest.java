@@ -207,6 +207,40 @@ class LocalAgentServiceTest {
     }
 
     @Test
+    void lateWriterMakesItsOriginAvailableOnTheExistingConnection() throws Exception {
+        this.bridge.setConfigurationRevisionService(LegacyFirewallOriginTest.revisions());
+        var writer = mock(org.eclipse.kura.net.transaction.NetworkWriterStateService.class);
+        when(writer.observeLegacyFirewall()).thenReturn(LegacyFirewallOriginTest.models());
+        var empty = new CountDownLatch(1);
+        var bound = new CountDownLatch(1);
+        var remote = this.threads.submit(() -> {
+            try (var channel = this.server.accept()) {
+                var registration = FrameCodec.read(channel);
+                assertTrue(registration.getAsJsonObject("params").getAsJsonArray("methods")
+                        .contains(new com.google.gson.JsonPrimitive("kura.firewall.origin")));
+                var accepted = new JsonObject();
+                accepted.addProperty("registered", true);
+                FrameCodec.write(channel, reply(registration, accepted));
+                var request = LegacyFirewallOriginTest.frame();
+                FrameCodec.write(channel, request);
+                assertEquals("UNSUPPORTED", FrameCodec.read(channel).get("error").getAsString());
+                empty.countDown();
+                assertTrue(bound.await(5, TimeUnit.SECONDS));
+                request.addProperty("requestId", "origin-after-bind");
+                FrameCodec.write(channel, request);
+                var result = FrameCodec.read(channel);
+                assertEquals("legacy.writer.model.v1", result.getAsJsonObject("result").get("sourceKind").getAsString());
+            }
+            return null;
+        });
+        this.bridge.activate();
+        assertTrue(empty.await(5, TimeUnit.SECONDS));
+        this.bridge.setNetworkWriterStateService(writer);
+        bound.countDown();
+        remote.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
     void timeoutDoesNotRetryMutationAndLateResponseCannotCompleteANewerRequest() throws Exception {
         var release = new CountDownLatch(1);
         Future<?> remote = connect(channel -> {
