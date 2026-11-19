@@ -69,6 +69,23 @@ final class OrdinaryStartupCommand implements AutoCloseable {
         return new Gson().toJsonTree(new Association(1,operation,plan,nonce,this.instanceId,this.profileId,pid,level,ordinary)).getAsJsonObject();
     }
 
+    JsonObject executable(JsonObject params) throws java.io.IOException {
+        if (!params.keySet().equals(Set.of("operationId", "planSha256", "nonce", "executableProcessId"))) {
+            throw new IllegalArgumentException();
+        }
+        JsonObject challenge = params.deepCopy();
+        var processId = challenge.remove("executableProcessId");
+        long pid = this.runtime.pid();
+        if (!processId.isJsonPrimitive() || !processId.getAsJsonPrimitive().isNumber()
+                || !Long.toString(pid).equals(processId.getAsString())) {
+            throw new IllegalArgumentException();
+        }
+        if (!association(challenge).get("ordinaryLoad").getAsBoolean()) {
+            throw new IllegalStateException();
+        }
+        return KernelExecutable.observe(pid);
+    }
+
     JsonObject read(ConfigurationService configuration,JsonObject params) throws Exception {
         if(!params.keySet().equals(Set.of("handoffId","profileId","nonce","snapshotSha256","componentPids","checkIds"))) {throw new IllegalArgumentException();}
         String id=text(params,"handoffId"),profile=text(params,"profileId"),nonce=text(params,"nonce"),snapshot=text(params,"snapshotSha256");

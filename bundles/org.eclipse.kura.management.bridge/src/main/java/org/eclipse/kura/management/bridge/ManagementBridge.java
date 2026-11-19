@@ -427,7 +427,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 case "kura.network.startup.profile": {
                     if(!this.ordinaryVerification){return error(frame,"FORBIDDEN");}
                     if(!frame.has("params") || !frame.get("params").isJsonObject()){return error(frame,"INVALID_ARGUMENT");}
-                    try {reply.add("result",ordinaryProbe().association(frame.getAsJsonObject("params")));}
+                    var params = frame.getAsJsonObject("params");
+                    try {reply.add("result", params.has("executableProcessId")
+                            ? ordinaryProbe().executable(params) : ordinaryProbe().association(params));}
                     catch(IllegalArgumentException e){return error(frame,"INVALID_ARGUMENT");}
                     catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
                     return reply;
