@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: EPL-2.0
+"""Embedded admission for provider packages before they unpack their modem bundle."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+ACTOR = Path('/usr/libexec/kura-modem-driver')
+UNITS = Path('/usr/lib/systemd/system')
+ENVIRONMENT = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'}
+
+
+def query(*args):
+    return subprocess.check_output(['/usr/bin/dpkg-query', *args], env=ENVIRONMENT, timeout=5).decode().strip()
+
+
+def asset(path):
+    for ancestor in path.parents:
+        value = ancestor.lstat()
+        if value.st_uid != 0 or value.st_mode & 0o022 or not stat.S_ISDIR(value.st_mode):
+            raise ValueError('Unsafe Core modem asset directory')
+    if query('-S', str(path)) != 'kura-core: ' + str(path):
+        raise ValueError('Core does not own the modem asset')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as source:
+        value = os.fstat(source.fileno())
+        if (not stat.S_ISREG(value.st_mode) or value.st_uid != 0 or value.st_gid != 0
+                or value.st_mode & 0o022 or not 0 < value.st_size <= 1024 * 1024 or value.st_nlink != 1):
+            raise ValueError('Unsafe Core modem asset')
+        raw = source.read(value.st_size + 1)
+        if len(raw) != value.st_size:
+            raise ValueError('Core modem asset changed while reading')
+    return raw
+
+
+def check():
+    state = query('-W', '-f=\x24{db:Status-Status}', 'kura-core')
+    if state not in {'installed', 'unpacked', 'half-configured'}:
+        raise ValueError('Core modem broker payload is unavailable')
+    proof = json.loads(asset(ACTOR / 'cohort.json'))
+    if (type(proof['schema']) is not int or proof['schema'] != 1
+            or not re.fullmatch(r'[0-9a-f]{64}', proof['mainUnitSha256'])):
+        raise ValueError('Invalid Core modem broker cohort')
+    for path in (ACTOR / 'kura_modem_driver.py', UNITS / 'kura-modem-driver.socket',
+                 UNITS / 'kura-modem-driver@.service'):
+        if hashlib.sha256(asset(path)).hexdigest() != proof['files'][path.name]:
+            raise ValueError('Core modem broker asset fingerprint changed')
+
+
+try:
+    check()
+except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+    print('Cannot unpack Networking modem provider: first install a paired Core modem broker.', file=sys.stderr)
+    sys.exit(1)

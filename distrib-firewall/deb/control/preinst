@@ -9,6 +9,14 @@
 # SPDX-License-Identifier: EPL-2.0
 #
 
+case "${1:-}" in
+    install|upgrade)
+        /usr/bin/python3 -I -B - <<'KURA_TYPED_MODEM' || exit 1
+raise RuntimeError("Kura modem broker admission was not embedded")
+KURA_TYPED_MODEM
+        ;;
+esac
+
 XML_HEADER='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 SNAPSHOT_0_PATH='/opt/eclipse/kura/user/snapshots/snapshot_0.xml'
 INSTALL_LOG='/var/log/kura-install.log'

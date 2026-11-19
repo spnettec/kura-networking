@@ -14,6 +14,15 @@
 
 set -eo pipefail
 
+case "${1:-}" in
+    install|upgrade)
+        /usr/bin/python3 -I -B - <<'KURA_TYPED_MODEM'
+raise RuntimeError("Kura modem broker admission was not embedded")
+KURA_TYPED_MODEM
+        ;;
+esac
+
+
 INSTALL_LOG='/var/log/kura-install.log'
 CONFLICTING_PKG='kura-firewall-only'
 
