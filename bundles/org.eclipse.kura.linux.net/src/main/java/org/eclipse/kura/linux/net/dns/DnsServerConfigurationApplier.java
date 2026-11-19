@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: EPL-2.0 */
 package org.eclipse.kura.linux.net.dns;
 
+import org.eclipse.kura.KuraErrorCode;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.net.dns.DnsServerConfigIP4;
 
@@ -15,5 +16,17 @@ public interface DnsServerConfigurationApplier {
 
     default void applyLanConfiguration(DnsServerConfigIP4 configuration, boolean enabled) throws KuraException {
         applyConfiguration(configuration, enabled);
+    }
+
+    default boolean supportsDualStackLan() {
+        return false;
+    }
+
+    default DualStackDnsConfiguration getDualStackLanConfiguration() {
+        return null;
+    }
+
+    default void applyDualStackLanConfiguration(DualStackDnsConfiguration configuration) throws KuraException {
+        throw new KuraException(KuraErrorCode.SERVICE_UNAVAILABLE, "Paired dual-stack BIND LAN listener");
     }
 }

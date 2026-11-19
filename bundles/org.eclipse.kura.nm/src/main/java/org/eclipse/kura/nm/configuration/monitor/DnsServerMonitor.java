@@ -20,12 +20,15 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.net.AbstractNetInterface;
 import org.eclipse.kura.core.net.NetworkConfiguration;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration.NetworkPrefix;
 import org.eclipse.kura.linux.net.dns.LinuxDns;
 import org.eclipse.kura.linux.net.dns.LinuxDnsServer;
 import org.eclipse.kura.linux.net.util.LinuxNetworkUtil;
@@ -123,22 +126,62 @@ public class DnsServerMonitor {
         if (this.networkProperties == null) {
             return;
         }
-        Set<NetworkPair<IP4Address>> allowedNetworks;
         try {
-            allowedNetworks = getAllowedNetworks(new NetworkConfiguration(this.networkProperties.getProperties()));
+            NetworkConfiguration networkConfiguration = new NetworkConfiguration(this.networkProperties.getProperties());
+            Set<NetworkPair<IP4Address>> allowedNetworks = getAllowedNetworks(networkConfiguration);
+            if (this.dnsServerService instanceof DnsServerConfigurationApplier applier
+                    && applier.supportsDualStackLan()) {
+                manageDualStackDnsProxy(networkConfiguration, allowedNetworks, applier);
+            } else {
+                Set<IP4Address> forwarders = allowedNetworks.isEmpty() ? Set.of()
+                        : getEffectiveResolvers().stream().filter(IP4Address.class::isInstance)
+                                .map(IP4Address.class::cast).collect(Collectors.toUnmodifiableSet());
+                manageDnsProxies(forwarders, allowedNetworks);
+            }
         } catch (IOException | KuraException | RuntimeException e) {
-            logger.warn("Could not observe network configuration for the DNS proxy", e);
-            return;
+            logger.warn("Could not reconcile the LAN DNS proxy", e);
         }
+    }
 
-        Set<IP4Address> forwarders;
-        try {
-            forwarders = allowedNetworks.isEmpty() ? Set.of() : getForwarders(this.dnsUtil.readDnsServers());
-        } catch (IOException e) {
-            logger.warn("Could not observe the effective DNS configuration", e);
+    private void manageDualStackDnsProxy(NetworkConfiguration networkConfiguration,
+            Set<NetworkPair<IP4Address>> allowedIpv4, DnsServerConfigurationApplier applier)
+            throws IOException, KuraException {
+        Set<NetworkPrefix> networks = new HashSet<>();
+        for (NetworkPair<IP4Address> prefix : allowedIpv4) {
+            networks.add(new NetworkPrefix(prefix.getIpAddress(), prefix.getPrefix()));
+        }
+        for (var config : networkConfiguration.getNetInterfaceConfigs()) {
+            addIpv6DnsLan(config, networks);
+        }
+        Set<IPAddress> forwarders = networks.isEmpty() ? Set.of() : getEffectiveResolvers().stream()
+                .filter(address -> !address.isAnyLocalAddress() && !address.isMulticastAddress()
+                        && !(address instanceof IP6Address && address.isLinkLocalAddress()))
+                .collect(Collectors.toUnmodifiableSet());
+        var desired = new DualStackDnsConfiguration(forwarders, forwarders.isEmpty() ? Set.of() : networks);
+        if (!desired.equals(applier.getDualStackLanConfiguration())) {
+            applier.applyDualStackLanConfiguration(desired);
+        }
+    }
+
+    private void addIpv6DnsLan(NetInterfaceConfig<?> config, Set<NetworkPrefix> networks) throws IOException {
+        String name = config.getName();
+        if (!(isSupportedInterfaceType(config) || config.getType() == NetInterfaceType.VLAN)
+                || !this.networkProperties.getOpt(Boolean.class, "net.interface.%s.config.ip6.dnsProxy.enabled", name)
+                        .orElse(false)
+                || !this.networkProperties.getOpt(String.class, "net.interface.%s.config.ip6.status", name)
+                        .filter(NetInterfaceStatus.netIPv6StatusEnabledLAN.name()::equals).isPresent()) {
             return;
         }
-        manageDnsProxies(forwarders, allowedNetworks);
+        if (!this.networkProperties.getOpt(String.class, "net.interface.%s.config.ip6.address.method", name)
+                .filter("netIPv6MethodManual"::equals).isPresent()) {
+            return;
+        }
+        String address = this.networkProperties.get(String.class, "net.interface.%s.config.ip6.address", name);
+        short length = this.networkProperties.get(Short.class, "net.interface.%s.config.ip6.prefix", name);
+        if (!(IPAddress.parseHostAddress(address) instanceof IP6Address ipv6)) {
+            throw new IOException("Invalid IPv6 DNS listener address for " + name);
+        }
+        networks.add(new NetworkPrefix(ipv6, length));
     }
 
     private Set<NetworkPair<IP4Address>> getAllowedNetworks(NetworkConfiguration networkConfiguration) {
@@ -200,7 +243,8 @@ public class DnsServerMonitor {
                 && dhcpServerConfig.isPassDns();
     }
 
-    private Set<IP4Address> getForwarders(Set<IPAddress> dnsServers) {
+    private Set<IPAddress> getEffectiveResolvers() throws IOException {
+        Set<IPAddress> dnsServers = this.dnsUtil.readDnsServers();
         List<IPAddress> loopback = dnsServers.stream().filter(IPAddress::isLoopbackAddress).toList();
         if (!loopback.isEmpty()) {
             if (loopback.size() == 1 && loopback.getFirst() instanceof IP4Address stub
@@ -210,18 +254,10 @@ public class DnsServerMonitor {
                 // The OS stub selects the upstream by domain and link.
                 return Set.of(stub);
             }
-            logger.debug("The effective DNS stub cannot be used by the installed IPv4 DNS proxy");
+            logger.debug("The effective DNS stub cannot be used by the installed DNS proxy");
             return Set.of();
         }
-        Set<IP4Address> forwarders = new HashSet<>();
-
-        for (IPAddress dnsServer : dnsServers) {
-            if (dnsServer instanceof IP4Address ipv4) {
-                forwarders.add(ipv4);
-            }
-        }
-
-        return forwarders;
+        return dnsServers;
     }
 
     private void manageDnsProxies(Set<IP4Address> forwarders, Set<NetworkPair<IP4Address>> allowedNetworks) {

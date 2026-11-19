@@ -36,6 +36,8 @@ import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.testutil.TestUtil;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration.NetworkPrefix;
 import org.eclipse.kura.linux.net.dns.LinuxDns;
 import org.eclipse.kura.net.IP4Address;
 import org.eclipse.kura.net.IPAddress;
@@ -197,6 +199,39 @@ public class DnsServerMonitorTest {
         when(this.dns.readDnsServers()).thenReturn(Set.of(stub, direct, IPAddress.parseHostAddress("::1")));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier).applyLanConfiguration(disabled, false);
+    }
+
+    @Test
+    void dualStackListenerSeparatesExplicitLanFamiliesFromUpstreamTransport() throws IOException, KuraException {
+        givenNetworkProperties();
+        Map<String, Object> properties = this.networkProperties.getProperties();
+        properties.put("net.interface.eth0.config.ip6.dnsProxy.enabled", true);
+        properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledLAN");
+        properties.put("net.interface.eth0.config.ip6.address.method", "netIPv6MethodManual");
+        properties.put("net.interface.eth0.config.ip6.address", "fd37::1");
+        properties.put("net.interface.eth0.config.ip6.prefix", (short) 64);
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        DnsServerConfigurationApplier applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+        IPAddress resolver = IPAddress.parseHostAddress("2001:db8:2::53");
+        when(this.dns.readDnsServers()).thenReturn(Set.of(resolver));
+        var lan4 = new NetworkPrefix(IPAddress.parseHostAddress("172.16.1.1"), (short) 24);
+        var lan6 = new NetworkPrefix(IPAddress.parseHostAddress("fd37::"), (short) 64);
+        var dual = new DualStackDnsConfiguration(Set.of(resolver), Set.of(lan4, lan6));
+        var onlyV4 = new DualStackDnsConfiguration(Set.of(resolver), Set.of(lan4));
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).applyDualStackLanConfiguration(dual);
+        when(applier.getDualStackLanConfiguration()).thenReturn(dual);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyDualStackLanConfiguration(dual);
+
+        properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledWAN");
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyDualStackLanConfiguration(onlyV4);
     }
 
     @Test

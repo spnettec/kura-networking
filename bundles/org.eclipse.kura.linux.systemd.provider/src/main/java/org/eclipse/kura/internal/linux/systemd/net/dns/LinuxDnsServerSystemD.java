@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -27,8 +28,10 @@ import org.eclipse.kura.KuraException;
 import org.eclipse.kura.executor.Command;
 import org.eclipse.kura.executor.CommandStatus;
 import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration;
 import org.eclipse.kura.linux.net.dns.LinuxDnsServer;
 import org.eclipse.kura.net.IP4Address;
+import org.eclipse.kura.net.IPAddress;
 import org.eclipse.kura.net.NetworkPair;
 import org.eclipse.kura.net.dns.DnsServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfigIP4;
@@ -51,11 +54,14 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
 
     private static final Path BIND_LAN_LISTENER = BIND_COHORT.resolveSibling("lan-listener-v1");
 
+    private static final Path BIND_DUAL_STACK = BIND_COHORT.resolveSibling("lan-dual-stack-v1");
+
     private final String dnsCommand;
     private final boolean useBindBroker;
     private final boolean useConfigurationBroker;
     private final boolean useOutcomeProtocol;
     private UUID unresolvedBindRequest;
+    private DualStackDnsConfiguration dualStackLanConfiguration;
 
     public LinuxDnsServerSystemD() throws KuraException {
 
@@ -156,6 +162,44 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         applyConfiguration(config, enabled);
     }
 
+    @Override
+    public boolean supportsDualStackLan() {
+        return supportsLanListener() && Files.isRegularFile(BIND_DUAL_STACK, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    @Override
+    public synchronized DualStackDnsConfiguration getDualStackLanConfiguration() {
+        return this.dualStackLanConfiguration;
+    }
+
+    @Override
+    public synchronized void applyDualStackLanConfiguration(DualStackDnsConfiguration config) throws KuraException {
+        if (!supportsDualStackLan()) {
+            throw new KuraException(KuraErrorCode.SERVICE_UNAVAILABLE, "Paired dual-stack BIND LAN listener");
+        }
+        if (config.enabled()) {
+            String forwarders = config.forwarders().stream().map(LinuxDnsServerSystemD::wireAddress).sorted()
+                    .collect(Collectors.joining(","));
+            String networks = config.allowedNetworks().stream()
+                    .map(prefix -> wireAddress(prefix.address()) + "/" + prefix.length()).sorted()
+                    .collect(Collectors.joining(","));
+            changeBindService("configure:enable-lan-dual:" + forwarders + ":" + networks);
+        } else {
+            changeBindService("configure:disable::");
+        }
+        var v4Forwarders = config.forwarders().stream().filter(IP4Address.class::isInstance).map(IP4Address.class::cast)
+                .collect(Collectors.toUnmodifiableSet());
+        var v4Networks = config.allowedNetworks().stream().filter(prefix -> prefix.address() instanceof IP4Address)
+                .map(prefix -> new NetworkPair<>((IP4Address) prefix.address(), prefix.length()))
+                .collect(Collectors.toUnmodifiableSet());
+        rememberConfiguration(new DnsServerConfigIP4(v4Forwarders, v4Networks));
+        this.dualStackLanConfiguration = config;
+    }
+
+    private static String wireAddress(IPAddress address) {
+        return address instanceof IP4Address ? address.getHostAddress() : HexFormat.of().formatHex(address.getAddress());
+    }
+
     private synchronized void configure(DnsServerConfigIP4 config, String mode) throws KuraException {
         Set<IP4Address> forwarders = Set.copyOf(config.getForwarders());
         Set<NetworkPair<IP4Address>> networks = config.getAllowedNetworks().stream().map(LinuxDnsServer::canonicalNetwork)
@@ -164,6 +208,7 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         String prefixes = networks.stream().map(NetworkPair::toString).sorted().collect(Collectors.joining(","));
         changeBindService("configure:" + mode + ":" + addresses + ":" + prefixes);
         rememberConfiguration(new DnsServerConfigIP4(forwarders, networks));
+        this.dualStackLanConfiguration = null;
     }
 
     private synchronized void changeBindService(String action) throws KuraException {
