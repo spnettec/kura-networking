@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SMART_NULLS;
@@ -157,6 +158,7 @@ public class NMDbusConnectorTest {
     private List<String> internalStringList;
     private final Map<String, Object> netConfig = new HashMap<>();
     private Location mockModemLocation;
+    private final ModemResetClient modemControl = mock(ModemResetClient.class);
 
     private static String basicNmVersion = "1.40";
 
@@ -814,7 +816,7 @@ public class NMDbusConnectorTest {
 
         thenNoExceptionIsThrown();
         thenDisconnectIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
+        thenLocationPolicyRequested(false, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -839,9 +841,7 @@ public class NMDbusConnectorTest {
 
         thenNoExceptionIsThrown();
         thenDisconnectIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
-        thenLocationSetupWasCalledOnceWith(
-                EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_UNMANAGED), false);
+        thenLocationPolicyRequested(true, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -873,7 +873,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
+        thenLocationPolicyRequested(false, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -905,9 +905,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
-        thenLocationSetupWasCalledOnceWith(
-                EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_UNMANAGED), false);
+        thenLocationPolicyRequested(true, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -940,9 +938,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
-        thenLocationSetupWasCalledOnceWith(
-                EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_UNMANAGED), false);
+        thenLocationPolicyRequested(true, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -975,12 +971,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
-        thenLocationSetupWasCalledOnceWith(
-                EnumSet.of(
-                        MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_RAW,
-                        MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_NMEA),
-                false);
+        thenLocationPolicyRequested(true, KuraModemGPSMode.KURA_MODEM_GPS_MODE_MANAGED_GPS);
     }
 
     @Test
@@ -1011,7 +1002,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
+        thenLocationPolicyRequested(false, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -1639,7 +1630,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
+        thenLocationPolicyRequested(false, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     private void givenConfiguredEthernetForFailure() throws Exception {
@@ -1749,13 +1740,7 @@ public class NMDbusConnectorTest {
             emitState(path, NMDeviceState.NM_DEVICE_STATE_ACTIVATED);
             return new DBusPath("/mock/active");
         });
-        try {
-            var constructor = NMDbusConnector.class.getDeclaredConstructor(DBusConnection.class);
-            constructor.setAccessible(true);
-            this.instanceNMDbusConnector = constructor.newInstance(this.dbusConnection);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
+        this.instanceNMDbusConnector = new NMDbusConnector(this.dbusConnection, this.modemControl);
     }
 
     private void givenNMActivationFailed() {
@@ -2467,10 +2452,9 @@ public class NMDbusConnectorTest {
         verify(this.mockedConnections.get(path), times(0)).Delete();
     }
 
-    private void thenLocationSetupWasCalledOnceWith(
-            EnumSet<MMModemLocationSource> expectedLocationSources, boolean expectedFlag) {
-        verify(this.mockModemLocation, times(1))
-                .Setup(MMModemLocationSource.toBitMaskFromMMModemLocationSource(expectedLocationSources), expectedFlag);
+    private void thenLocationPolicyRequested(boolean enabled, KuraModemGPSMode mode) throws DBusException {
+        verify(this.modemControl).configureLocation("/mock/device/ttyACM17", "1-5", enabled, mode);
+        verify(this.mockModemLocation, never()).Setup(any(), anyBoolean());
     }
 
     private void thenScanIsTriggered(String interfaceId) {

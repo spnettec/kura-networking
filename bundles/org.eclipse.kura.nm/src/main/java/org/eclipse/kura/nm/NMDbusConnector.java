@@ -102,6 +102,7 @@ public class NMDbusConnector {
     private final DBusConnection dbusConnection;
     private final NetworkManagerDbusWrapper networkManager;
     private final ModemManagerDbusWrapper modemManager;
+    private final ModemResetClient modemControl;
     private final NetworkManagerWirelessScan wirelessScan;
     private Optional<SystemService> optionalSystemService = Optional.empty();
 
@@ -115,10 +116,11 @@ public class NMDbusConnector {
     private final ExecutorService executorService = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
     private CompletableFuture<Void> configurationTask;
 
-    private NMDbusConnector(DBusConnection dbusConnection) throws DBusException {
+    NMDbusConnector(DBusConnection dbusConnection, ModemResetClient modemControl) throws DBusException {
         this.dbusConnection = Objects.requireNonNull(dbusConnection);
         this.networkManager = new NetworkManagerDbusWrapper(this.dbusConnection);
         this.modemManager = new ModemManagerDbusWrapper(this.dbusConnection);
+        this.modemControl = modemControl;
         this.wirelessScan = new NetworkManagerWirelessScan(this.dbusConnection);
         this.modemTaskManager = new ModemTaskManager(this.dbusConnection);
     }
@@ -131,7 +133,7 @@ public class NMDbusConnector {
 
     public static synchronized NMDbusConnector getInstance(DBusConnection dbusConnection) throws DBusException {
         if (Objects.isNull(instance)) {
-            instance = new NMDbusConnector(dbusConnection);
+            instance = new NMDbusConnector(dbusConnection, new ModemResetClient());
         }
 
         return instance;
@@ -851,11 +853,11 @@ public class NMDbusConnector {
             return;
         }
         var desired = mode.map(KuraModemGPSMode::fromString).orElse(KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
-        ModemResetClient.configureLocation(device.getObjectPath(), deviceId, enabled, desired);
+        this.modemControl.configureLocation(device.getObjectPath(), deviceId, enabled, desired);
     }
 
     void resetModem(Device device, String deviceId) throws DBusException {
-        ModemResetClient.reset(device.getObjectPath(), deviceId);
+        this.modemControl.reset(device.getObjectPath(), deviceId);
     }
 
     public Optional<Modem> getModem(Device device) throws DBusException {

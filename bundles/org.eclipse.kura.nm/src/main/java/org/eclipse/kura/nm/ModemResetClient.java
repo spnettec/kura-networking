@@ -22,9 +22,6 @@ final class ModemResetClient {
     private static final UUID READ_SCOPE = new UUID(0, 0);
     private static Operation pending;
 
-    private ModemResetClient() {
-    }
-
     private record Operation(String action, String deviceId, String scope, UUID id) {
         DBusException unknown() {
             return new DBusException("Modem operation outcome UNKNOWN (" + this.id + ", " + this.scope + ")");
@@ -37,11 +34,11 @@ final class ModemResetClient {
         }
     }
 
-    static void reset(String device, String deviceId) throws DBusException {
+    void reset(String device, String deviceId) throws DBusException {
         apply("reset", device, deviceId);
     }
 
-    static void configureLocation(String device, String deviceId, boolean enabled, KuraModemGPSMode mode)
+    void configureLocation(String device, String deviceId, boolean enabled, KuraModemGPSMode mode)
             throws DBusException {
         String action = !enabled ? "gps-disabled" : switch (mode) {
             case KURA_MODEM_GPS_MODE_UNMANAGED -> "gps-unmanaged";
