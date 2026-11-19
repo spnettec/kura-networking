@@ -8,4 +8,12 @@ import org.eclipse.kura.net.dns.DnsServerConfigIP4;
 public interface DnsServerConfigurationApplier {
 
     void applyConfiguration(DnsServerConfigIP4 configuration, boolean enabled) throws KuraException;
+
+    default boolean supportsLanListener() {
+        return false;
+    }
+
+    default void applyLanConfiguration(DnsServerConfigIP4 configuration, boolean enabled) throws KuraException {
+        applyConfiguration(configuration, enabled);
+    }
 }

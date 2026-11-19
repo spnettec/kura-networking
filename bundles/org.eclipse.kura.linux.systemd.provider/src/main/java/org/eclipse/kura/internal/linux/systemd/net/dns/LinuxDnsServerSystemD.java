@@ -49,6 +49,8 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
 
     private static final Path BIND_OUTCOME_PROTOCOL = BIND_COHORT.resolveSibling("kura_bind_outcomes.py");
 
+    private static final Path BIND_LAN_LISTENER = BIND_COHORT.resolveSibling("lan-listener-v1");
+
     private final String dnsCommand;
     private final boolean useBindBroker;
     private final boolean useConfigurationBroker;
@@ -134,6 +136,24 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         if (enabled) {
             start();
         }
+    }
+
+    @Override
+    public boolean supportsLanListener() {
+        return this.useConfigurationBroker && this.useOutcomeProtocol
+                && Files.isRegularFile(BIND_LAN_LISTENER, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    @Override
+    public void applyLanConfiguration(DnsServerConfigIP4 config, boolean enabled) throws KuraException {
+        if (enabled && supportsLanListener()) {
+            configure(config, "enable-lan");
+            return;
+        }
+        if (enabled && config.getForwarders().stream().anyMatch(IP4Address::isLoopbackAddress)) {
+            throw new KuraException(KuraErrorCode.SERVICE_UNAVAILABLE, "Paired BIND LAN listener");
+        }
+        applyConfiguration(config, enabled);
     }
 
     private synchronized void configure(DnsServerConfigIP4 config, String mode) throws KuraException {

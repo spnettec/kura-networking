@@ -150,28 +150,53 @@ public class DnsServerMonitorTest {
         var disabled = new DnsServerConfigIP4(Set.of(), Set.of(lan));
 
         whenDnsServerMonitorIsStarted();
-        verify(applier).applyConfiguration(initial, true);
+        verify(applier).applyLanConfiguration(initial, true);
         when(service.getConfig()).thenReturn(initial);
         this.scheduledTasks.advance(Duration.ofMinutes(1));
-        verify(applier).applyConfiguration(initial, true);
+        verify(applier).applyLanConfiguration(initial, true);
 
         when(this.dns.readDnsServers()).thenReturn(Set.of(second));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
-        verify(applier).applyConfiguration(switched, true);
+        verify(applier).applyLanConfiguration(switched, true);
         when(service.getConfig()).thenReturn(switched);
 
         when(this.dns.readDnsServers()).thenReturn(Set.of(second, IPAddress.parseHostAddress("127.0.0.53")));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
-        verify(applier).applyConfiguration(disabled, false);
+        verify(applier).applyLanConfiguration(disabled, false);
         when(service.getConfig()).thenReturn(disabled);
 
         when(this.dns.readDnsServers()).thenReturn(Set.of(IPAddress.parseHostAddress("2001:db8::53")));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
-        verify(applier).applyConfiguration(disabled, false);
+        verify(applier).applyLanConfiguration(disabled, false);
 
         when(this.dns.readDnsServers()).thenReturn(Set.of(second));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
-        verify(applier, Mockito.times(2)).applyConfiguration(switched, true);
+        verify(applier, Mockito.times(2)).applyLanConfiguration(switched, true);
+    }
+
+    @Test
+    void pairedLanListenerKeepsSplitDnsOnTheSingleSupportedStub() throws IOException, KuraException {
+        givenNetworkProperties();
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        DnsServerConfigurationApplier applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsLanListener()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+        var lan = new NetworkPair<>((IP4Address) IPAddress.parseHostAddress("172.16.1.0"), (short) 24);
+        IP4Address stub = (IP4Address) IPAddress.parseHostAddress("127.0.0.53");
+        IPAddress direct = IPAddress.parseHostAddress("192.0.2.10");
+        var active = new DnsServerConfigIP4(Set.of(stub), Set.of(lan));
+        var disabled = new DnsServerConfigIP4(Set.of(), Set.of(lan));
+        when(this.dns.readDnsServers()).thenReturn(Set.of(stub, direct));
+
+        whenDnsServerMonitorIsStarted();
+
+        verify(applier).applyLanConfiguration(active, true);
+        when(service.getConfig()).thenReturn(active);
+        when(this.dns.readDnsServers()).thenReturn(Set.of(stub, direct, IPAddress.parseHostAddress("::1")));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyLanConfiguration(disabled, false);
     }
 
     @Test

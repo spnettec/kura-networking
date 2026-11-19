@@ -53,6 +53,7 @@ public class DnsServerMonitor {
 
     private static final long THREAD_INTERVAL = 60000;
     private static final long THREAD_TERMINATION_TOUT = 60; // in seconds
+    private static final Set<String> LOCAL_RESOLVER_STUBS = Set.of("127.0.0.1", "127.0.0.53", "127.0.0.54");
     private Future<?> monitorTask;
     private ScheduledExecutorService executor;
 
@@ -200,10 +201,16 @@ public class DnsServerMonitor {
     }
 
     private Set<IP4Address> getForwarders(Set<IPAddress> dnsServers) {
-        // BIND listens locally. Forwarding to a loopback resolver can loop, and
-        // selecting other entries in its place can bypass split DNS.
-        if (dnsServers.stream().anyMatch(IPAddress::isLoopbackAddress)) {
-            logger.debug("The effective resolver uses a local DNS stub; disabling the IPv4 DNS proxy");
+        List<IPAddress> loopback = dnsServers.stream().filter(IPAddress::isLoopbackAddress).toList();
+        if (!loopback.isEmpty()) {
+            if (loopback.size() == 1 && loopback.getFirst() instanceof IP4Address stub
+                    && LOCAL_RESOLVER_STUBS.contains(stub.getHostAddress())
+                    && this.dnsServerService instanceof DnsServerConfigurationApplier applier
+                    && applier.supportsLanListener()) {
+                // The OS stub selects the upstream by domain and link.
+                return Set.of(stub);
+            }
+            logger.debug("The effective DNS stub cannot be used by the installed IPv4 DNS proxy");
             return Set.of();
         }
         Set<IP4Address> forwarders = new HashSet<>();
@@ -245,7 +252,7 @@ public class DnsServerMonitor {
                     && !dnsServerConfigIP4.getAllowedNetworks().isEmpty();
 
             if (this.dnsServerService instanceof DnsServerConfigurationApplier applier) {
-                applier.applyConfiguration(dnsServerConfigIP4, enabled);
+                applier.applyLanConfiguration(dnsServerConfigIP4, enabled);
                 return;
             }
             logger.debug("Disabling DNS proxy");
