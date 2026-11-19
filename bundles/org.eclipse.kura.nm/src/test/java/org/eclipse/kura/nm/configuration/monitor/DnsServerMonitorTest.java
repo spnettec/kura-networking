@@ -18,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -32,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.testutil.TestUtil;
 import org.eclipse.kura.executor.CommandExecutorService;
@@ -232,6 +235,35 @@ public class DnsServerMonitorTest {
         properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledWAN");
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier).applyDualStackLanConfiguration(onlyV4);
+    }
+
+    @Test
+    void followsLateProviderButDoesNotReplaceUnresolvedWriter() throws KuraException {
+        givenNetworkProperties();
+        var reference = new AtomicReference<DnsServerService>();
+        DnsServerService first = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        DnsServerService next = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var firstWriter = (DnsServerConfigurationApplier) first;
+        var nextWriter = (DnsServerConfigurationApplier) next;
+        this.monitor = new DnsServerMonitor(mock(CommandExecutorService.class), reference::get);
+        this.monitor.setNetworkProperties(this.networkProperties);
+
+        whenDnsServerMonitorIsStarted();
+        verifyNoInteractions(this.dns);
+        reference.set(first);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(firstWriter).applyLanConfiguration(any(), eq(true));
+
+        when(firstWriter.hasUnresolvedWrite()).thenReturn(true);
+        reference.set(next);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verifyNoInteractions(next);
+
+        when(firstWriter.hasUnresolvedWrite()).thenReturn(false);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(nextWriter).applyLanConfiguration(any(), eq(true));
     }
 
     @Test

@@ -22,6 +22,10 @@ public interface DnsServerConfigurationApplier {
         return false;
     }
 
+    default boolean hasUnresolvedWrite() {
+        return false;
+    }
+
     default DualStackDnsConfiguration getDualStackLanConfiguration() {
         return null;
     }

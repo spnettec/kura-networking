@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -83,7 +84,7 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
             .asList(NetInterfaceType.ETHERNET, NetInterfaceType.WIFI, NetInterfaceType.VLAN);
 
     private NetworkService networkService;
-    private DnsServerService dnsServer;
+    private final AtomicReference<DnsServerService> dnsServer = new AtomicReference<>();
     private EventAdmin eventAdmin;
     private CommandExecutorService commandExecutorService;
     private CryptoService cryptoService;
@@ -158,7 +159,11 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
     }
 
     public void setDnsServerService(DnsServerService dnsServer) {
-        this.dnsServer = dnsServer;
+        this.dnsServer.set(dnsServer);
+    }
+
+    public void unsetDnsServerService(DnsServerService dnsServer) {
+        this.dnsServer.compareAndSet(dnsServer, null);
     }
 
     public void setSystemService(SystemService systemService) {
@@ -187,7 +192,7 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
 
         this.linuxNetworkUtil = new LinuxNetworkUtil(this.commandExecutorService);
         this.dhcpServerMonitor = new DhcpServerMonitor(this.commandExecutorService);
-        this.dnsServerMonitor = new DnsServerMonitor(this.dnsServer, this.commandExecutorService);
+        this.dnsServerMonitor = new DnsServerMonitor(this.commandExecutorService, this.dnsServer::get);
 
         if (Objects.nonNull(this.nmDbusConnector)) {
             try {

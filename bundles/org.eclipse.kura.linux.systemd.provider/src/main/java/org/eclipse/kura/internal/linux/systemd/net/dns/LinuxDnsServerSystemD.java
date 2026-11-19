@@ -168,6 +168,11 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
     }
 
     @Override
+    public synchronized boolean hasUnresolvedWrite() {
+        return this.unresolvedBindRequest != null;
+    }
+
+    @Override
     public synchronized DualStackDnsConfiguration getDualStackLanConfiguration() {
         return this.dualStackLanConfiguration;
     }
