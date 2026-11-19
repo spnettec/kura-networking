@@ -79,6 +79,26 @@ class LocalAgentServiceTest {
     }
 
     @Test
+    void longerPairedBudgetOnlyAppliesToImportedAuthorityRequests() throws Exception {
+        String review = "firewall.kura.imported.source.review";
+        Future<?> remote = connect(channel -> {
+            var request = FrameCodec.read(channel);
+            assertEquals(review, request.get("method").getAsString());
+            FrameCodec.write(channel, reply(request, new JsonObject()));
+        });
+        String identity = this.bridge.connectionIdentity();
+        assertNotNull(identity);
+        assertEquals("INVALID_ARGUMENT", assertThrows(LocalAgentException.class, () -> this.bridge.requestOnConnection(
+                identity, "normal", "firewall.kura.imported.source.outcome", new JsonObject(), Duration.ofSeconds(21))).getCode());
+        assertEquals("INVALID_ARGUMENT", assertThrows(LocalAgentException.class, () -> this.bridge.requestOnConnection(
+                identity, "too-long", review, new JsonObject(), Duration.ofSeconds(71))).getCode());
+        assertEquals("AGENT_UNAVAILABLE", assertThrows(LocalAgentException.class, () -> this.bridge.requestOnConnection(
+                "replacement", "wrong-peer", review, new JsonObject(), Duration.ofSeconds(70))).getCode());
+        this.bridge.requestOnConnection(identity, "review", review, new JsonObject(), Duration.ofSeconds(70));
+        remote.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
     void actualRegisteredReaderDispatchesOriginalStoredFirewallSourceWithoutAWriteGrant() throws Exception {
         this.bridge.setConfigurationRevisionService(NmTemplateExportTest.revisions());
         var ready=new CountDownLatch(1);

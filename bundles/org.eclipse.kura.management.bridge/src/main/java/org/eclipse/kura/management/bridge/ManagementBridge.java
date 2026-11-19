@@ -53,6 +53,14 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
 
     private record Pending(Session owner, String method, CompletableFuture<JsonObject> result, long boundedDeadline) { }
 
+    private static final Duration CONNECTION_BUDGET = Duration.ofSeconds(20);
+    // Leave time for the registered Agent's 65-second response and frame delivery.
+    private static final Duration IMPORTED_AUTHORITY_BUDGET = Duration.ofSeconds(70);
+    private static final java.util.Set<String> IMPORTED_AUTHORITY_METHODS = java.util.Set.of(
+            "firewall.kura.imported.review", "firewall.kura.imported.prepare", "firewall.kura.imported.apply",
+            "firewall.kura.imported.confirm", "firewall.kura.imported.rollback",
+            "firewall.kura.imported.source.review", "firewall.kura.imported.source.observe");
+
     public ManagementBridge() { this(Duration.ofSeconds(25)); }
     ManagementBridge(Duration timeout) { this(timeout, configuredUpdatePids(), configuredSnapshots()); }
     ManagementBridge(Duration timeout, java.util.Set<String> updatePids) { this(timeout, updatePids, false); }
@@ -157,7 +165,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     @Override public JsonElement requestOnConnection(String identity,String id,String method,JsonObject params,Duration budget) throws LocalAgentException {
         Session current=this.session;
         if(identity==null || current==null || !identity.equals(current.identity))throw new LocalAgentException("AGENT_UNAVAILABLE",id);
-        if(budget==null || budget.isNegative() || budget.isZero() || budget.compareTo(Duration.ofSeconds(20))>0)throw new LocalAgentException("INVALID_ARGUMENT",id);
+        Duration limit = method != null && IMPORTED_AUTHORITY_METHODS.contains(method)
+                ? IMPORTED_AUTHORITY_BUDGET : CONNECTION_BUDGET;
+        if(budget==null || budget.isNegative() || budget.isZero() || budget.compareTo(limit)>0)throw new LocalAgentException("INVALID_ARGUMENT",id);
         return requestBounded(current,id,method,params,budget);
     }
 
