@@ -6,7 +6,7 @@
  <service><provide interface="org.eclipse.kura.net.firewall.FirewallConfigurationService"/>
  <provide interface="org.eclipse.kura.configuration.SelfConfiguringComponent"/>
  <provide interface="org.eclipse.kura.configuration.ExternalConfigurationHandler"/><provide interface="org.eclipse.kura.net.firewall.transaction.FirewallTransactionService"/></service>
- <reference name="LocalAgentService" interface="org.eclipse.kura.management.bridge.LocalAgentService" cardinality="0..1" policy="dynamic" bind="setLocalAgentService" unbind="unsetLocalAgentService"/>
+ <reference name="LocalAgentService" interface="org.eclipse.kura.management.bridge.LocalAgentService" cardinality="1..1" policy="dynamic" bind="setLocalAgentService" unbind="unsetLocalAgentService"/>
  <reference name="NetworkWriterStateService" interface="org.eclipse.kura.net.transaction.NetworkWriterStateService" cardinality="1..1" policy="static" bind="setNetworkWriterStateService" unbind="unsetNetworkWriterStateService"/>
    <reference name="osgi.ds.satisfying.condition" interface="org.osgi.service.condition.Condition" cardinality="1..1" policy="dynamic" target="(osgi.condition.id=org.eclipse.kura.firewall.profile.agent)"/>
 </scr:component>

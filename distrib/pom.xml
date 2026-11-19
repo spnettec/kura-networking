@@ -36,6 +36,11 @@
         </dependency>
         <dependency>
             <groupId>org.eclipse.kura</groupId>
+            <artifactId>org.eclipse.kura.firewall.agent</artifactId>
+            <version>${org.eclipse.kura.firewall.agent.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.kura</groupId>
             <artifactId>org.eclipse.kura.network.threat.manager</artifactId>
             <version>3.0.0-SNAPSHOT</version>
         </dependency>
@@ -80,6 +85,7 @@
         <addon.4.installation.dir>/opt/eclipse/kura/siblings/networking/4</addon.4.installation.dir>
         <org.eclipse.kura.linux.net.name>org.eclipse.kura.linux.net</org.eclipse.kura.linux.net.name>
         <org.eclipse.kura.net.admin.firewall.name>org.eclipse.kura.net.admin.firewall</org.eclipse.kura.net.admin.firewall.name>
+        <org.eclipse.kura.firewall.agent.version>1.0.0-SNAPSHOT</org.eclipse.kura.firewall.agent.version>
         <org.eclipse.kura.nm.name>org.eclipse.kura.nm</org.eclipse.kura.nm.name>
         <org.eclipse.kura.nm.version>2.0.0-SNAPSHOT</org.eclipse.kura.nm.version>
         <org.eclipse.kura.rest.network.configuration.provider.name>org.eclipse.kura.rest.network.configuration.provider</org.eclipse.kura.rest.network.configuration.provider.name>
@@ -256,6 +262,18 @@
                                 <data>
                                     <src>${basedir}/target/plugins/${org.eclipse.kura.net.admin.firewall.name}-${project.version}.jar</src>
                                     <dst>${org.eclipse.kura.net.admin.firewall.name}-${project.version}.jar</dst>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>${addon.5s.installation.dir}</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${basedir}/target/plugins/org.eclipse.kura.firewall.agent-${org.eclipse.kura.firewall.agent.version}.jar</src>
+                                    <dst>org.eclipse.kura.firewall.agent-${org.eclipse.kura.firewall.agent.version}.jar</dst>
                                     <type>file</type>
                                     <mapper>
                                         <type>perm</type>
