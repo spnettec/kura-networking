@@ -13,6 +13,8 @@
 package org.eclipse.kura.nm.configuration.monitor;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -188,13 +190,25 @@ public class DnsServerMonitor {
         for (var config : networkConfiguration.getNetInterfaceConfigs()) {
             addIpv6DnsLan(config, networks);
         }
-        boolean scoped = applier.supportsScopedResolvers();
-        Set<DnsResolver> forwarders = networks.isEmpty() ? Set.of() : getEffectiveResolvers(applier.supportsLanListener())
-                .stream().filter(resolver -> canForward(resolver, scoped)).collect(Collectors.toUnmodifiableSet());
+        Set<DnsResolver> forwarders = new HashSet<>();
+        if (!networks.isEmpty()) {
+            boolean scoped = applier.supportsScopedResolvers();
+            for (DnsResolver resolver : getEffectiveResolvers(applier.supportsLanListener())) {
+                if (canForward(resolver, scoped) && !isLocalListener(resolver.address(), networks)) {
+                    forwarders.add(resolver);
+                }
+            }
+        }
         var desired = new DualStackDnsConfiguration(forwarders, forwarders.isEmpty() ? Set.of() : networks);
         if (!desired.equals(applier.getDualStackLanConfiguration())) {
             applier.applyDualStackLanConfiguration(desired);
         }
+    }
+
+    private boolean isLocalListener(IPAddress address, Set<NetworkPrefix> networks) throws IOException {
+        // LAN-only BIND excludes loopback, including the system's split-DNS stub.
+        return !address.isLoopbackAddress() && networks.stream().anyMatch(prefix -> prefix.contains(address))
+                && NetworkInterface.getByInetAddress(InetAddress.getByAddress(address.getAddress())) != null;
     }
 
     private boolean canForward(DnsResolver resolver, boolean scoped) {

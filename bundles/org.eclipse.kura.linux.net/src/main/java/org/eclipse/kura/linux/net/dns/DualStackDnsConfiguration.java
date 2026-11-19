@@ -2,6 +2,7 @@
 package org.eclipse.kura.linux.net.dns;
 
 import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.Set;
 
 import org.eclipse.kura.net.IP6Address;
@@ -38,6 +39,24 @@ public record DualStackDnsConfiguration(Set<DnsResolver> forwarders, Set<Network
             } catch (UnknownHostException e) {
                 throw new IllegalArgumentException("Invalid LAN prefix address", e);
             }
+        }
+
+        public boolean contains(IPAddress candidate) {
+            byte[] network = this.address.getAddress();
+            byte[] host = candidate.getAddress();
+            if (network.length != host.length) {
+                return false;
+            }
+            int wholeBytes = this.length / Byte.SIZE;
+            int remainingBits = this.length % Byte.SIZE;
+            if (!Arrays.equals(network, 0, wholeBytes, host, 0, wholeBytes)) {
+                return false;
+            }
+            if (remainingBits == 0) {
+                return true;
+            }
+            int mask = 0xff << (Byte.SIZE - remainingBits);
+            return ((network[wholeBytes] ^ host[wholeBytes]) & mask) == 0;
         }
 
         private static boolean isUnicastLanPrefix(int firstByte, short length) {

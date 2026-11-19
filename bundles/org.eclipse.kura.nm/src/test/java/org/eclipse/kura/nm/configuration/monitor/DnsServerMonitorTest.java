@@ -26,6 +26,8 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.HashMap;
@@ -238,6 +240,45 @@ public class DnsServerMonitorTest {
         properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledWAN");
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier).applyDualStackLanConfiguration(onlyV4);
+    }
+
+    @Test
+    void dualStackListenerLeavesOnLinkPeersButCannotForwardToItself() throws IOException, KuraException {
+        givenNetworkProperties(false);
+        var properties = this.networkProperties.getProperties();
+        properties.put("net.interface.eth0.config.ip6.dnsProxy.enabled", true);
+        properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledLAN");
+        properties.put("net.interface.eth0.config.ip6.address.method", "netIPv6MethodManual");
+        properties.put("net.interface.eth0.config.ip6.address", "fd37:0:0:0:8000::1");
+        properties.put("net.interface.eth0.config.ip6.prefix", (short) 65);
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+        var own = DnsResolver.parse("fd37:0:0:0:8000::1");
+        var peer = DnsResolver.parse("fd37:0:0:0:8000::53");
+        var outside = DnsResolver.parse("fd37::53");
+        var lan = new NetworkPrefix(own.address(), (short) 65);
+        var active = new DualStackDnsConfiguration(Set.of(peer, outside), Set.of(lan));
+        var disabled = new DualStackDnsConfiguration(Set.of(), Set.of());
+        var nic = mock(NetworkInterface.class);
+        var ownAddress = InetAddress.getByAddress(own.address().getAddress());
+        var outsideAddress = InetAddress.getByAddress(outside.address().getAddress());
+        try (MockedStatic<NetworkInterface> interfaces = Mockito.mockStatic(NetworkInterface.class)) {
+            interfaces.when(() -> NetworkInterface.getByInetAddress(ownAddress)).thenReturn(nic);
+            interfaces.when(() -> NetworkInterface.getByInetAddress(outsideAddress)).thenReturn(nic);
+            when(this.dns.readResolverEndpoints()).thenReturn(Set.of(own, peer, outside));
+
+            whenDnsServerMonitorIsStarted();
+            verify(applier).applyDualStackLanConfiguration(active);
+            when(applier.getDualStackLanConfiguration()).thenReturn(active);
+
+            when(this.dns.readResolverEndpoints()).thenReturn(Set.of(own));
+            this.scheduledTasks.advance(Duration.ofMinutes(1));
+            verify(applier).applyDualStackLanConfiguration(disabled);
+        }
     }
 
     @Test
