@@ -3,6 +3,7 @@ Bundle-ManifestVersion: 2
 Bundle-Name: org.eclipse.kura.linux.systemd.provider
 Bundle-SymbolicName: org.eclipse.kura.linux.systemd.provider;singleton:=true
 Bundle-Version: 3.0.0.qualifier
+Kura-Bind-Protocol: 1
 Bundle-Vendor: Eclipse Kura
 Require-Capability: osgi.ee;filter:="(&(osgi.ee=JavaSE)(version=17))"
 Service-Component: OSGI-INF/*.xml
