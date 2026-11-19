@@ -24,9 +24,7 @@ import static org.mockito.Mockito.when;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
 import org.freedesktop.dbus.exceptions.DBusException;
-import org.freedesktop.modemmanager1.Modem;
 import org.freedesktop.networkmanager.Device;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -63,7 +61,6 @@ public class ModemTaskSchedulerTest {
     private NMDbusConnector nmDbusConnector;
     private Device device;
     private NetworkProperties properties;
-    private Modem modem;
 
     @Test
     public void shouldNotScheduleConnectionIfNoAutoconnect() throws DBusException {
@@ -195,8 +192,6 @@ public class ModemTaskSchedulerTest {
         when(this.nmDbusConnector.isModemConnected(any()))
                 .thenReturn(isConnectedFirstCall)
                 .thenReturn(isConnectedSecondCall);
-        this.modem = mock(Modem.class);
-        when(this.nmDbusConnector.getModem(any())).thenReturn(Optional.of(this.modem));
     }
 
     private void givenModemTaskScheduler(
@@ -254,7 +249,7 @@ public class ModemTaskSchedulerTest {
     }
 
     private void thenModemIsReset() throws DBusException {
-        verify(this.modem).Reset();
+        verify(this.nmDbusConnector).resetModem(this.device);
     }
 
     private void advanceTime(int seconds) {
