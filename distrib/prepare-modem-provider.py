@@ -28,13 +28,17 @@ def write_cohort(jar, output, bundle, protocol, implementation, client, *, polic
     output.write_text(json.dumps(proof, sort_keys=True) + '\n')
 
 
-def embed_preinst(control):
+def embed_preinst(control, *, require_location):
     token = 'raise RuntimeError("Kura modem broker admission was not embedded")'
     preinst = control.read_text()
     if preinst.count(token) != 1:
         raise ValueError('Expected exactly one Networking admission script placeholder')
     helper = Path(__file__).with_name('verify-modem-broker.py').read_text()
-    control.write_text(preinst.replace(token, helper.rstrip()))
+    gate = 'REQUIRE_LOCATION = True'
+    if helper.count(gate) != 1:
+        raise ValueError('Expected exactly one Networking modem location gate')
+    source = helper.replace(gate, f'REQUIRE_LOCATION = {require_location!r}').rstrip()
+    control.write_text(preinst.replace(token, source))
 
 
 if __name__ == '__main__':
@@ -108,4 +112,4 @@ if __name__ == '__main__':
                 raise ValueError('The ModemManager GPS policy is missing the paired client')
         write_cohort(args.dhcp_nm_jar, args.modem_location_proof, 'org.eclipse.kura.nm', 'Modem-Location',
                      route + 'ModemResetClient.class', b'ready-gps')
-    embed_preinst(args.preinst)
+    embed_preinst(args.preinst, require_location=args.modem_location_proof is not None)

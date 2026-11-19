@@ -7,7 +7,7 @@ polkit.addRule(function(action, subject) {
         return;
     }
     if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
-        action.id.indexOf("org.freedesktop.ModemManager1.") === 0) {
+        action.id === "org.freedesktop.ModemManager1.Location") {
         return polkit.Result.YES;
     }
 });

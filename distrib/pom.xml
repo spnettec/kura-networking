@@ -534,17 +534,6 @@
                                 </data>
                                 <data>
                                     <type>file</type>
-                                    <src>${project.basedir}/src/main/resources/scripts/manage_network_permissions.sh</src>
-                                    <mapper>
-                                        <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
-                                        <user>root</user>
-                                        <group>root</group>
-                                        <filemode>755</filemode>
-                                    </mapper>
-                                </data>
-                                <data>
-                                    <type>file</type>
                                     <src>${project.basedir}/src/main/resources/scripts/install_network_config.sh</src>
                                     <mapper>
                                         <type>perm</type>

@@ -10,6 +10,8 @@ import subprocess
 import sys
 
 ACTOR = Path('/usr/libexec/kura-modem-driver')
+LOCATION_ACTOR = Path('/usr/libexec/kura-modem-reset')
+REQUIRE_LOCATION = True
 UNITS = Path('/usr/lib/systemd/system')
 ENVIRONMENT = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'}
 
@@ -41,18 +43,31 @@ def check():
     state = query('-W', '-f=\x24{db:Status-Status}', 'kura-core')
     if state not in {'installed', 'unpacked', 'half-configured'}:
         raise ValueError('Core modem broker payload is unavailable')
-    proof = json.loads(asset(ACTOR / 'cohort.json'))
+    check_actor(ACTOR, 'driver', 'kura_modem_driver.py')
+    if REQUIRE_LOCATION:
+        script = check_actor(LOCATION_ACTOR, 'reset', 'kura_modem_reset.py')
+        if b"'ready-gps'" not in script:
+            raise ValueError('Core does not implement the paired modem location protocol')
+
+
+def check_actor(directory, unit_suffix, script_name):
+    proof = json.loads(asset(directory / 'cohort.json'))
     if (type(proof['schema']) is not int or proof['schema'] != 1
             or not re.fullmatch(r'[0-9a-f]{64}', proof['mainUnitSha256'])):
         raise ValueError('Invalid Core modem broker cohort')
-    for path in (ACTOR / 'kura_modem_driver.py', UNITS / 'kura-modem-driver.socket',
-                 UNITS / 'kura-modem-driver@.service'):
-        if hashlib.sha256(asset(path)).hexdigest() != proof['files'][path.name]:
+    script_path = directory / script_name
+    script = asset(script_path)
+    for path, contents in (
+        (script_path, script),
+        (UNITS / f'kura-modem-{unit_suffix}.socket', asset(UNITS / f'kura-modem-{unit_suffix}.socket')),
+        (UNITS / f'kura-modem-{unit_suffix}@.service', asset(UNITS / f'kura-modem-{unit_suffix}@.service')),
+    ):
+        if hashlib.sha256(contents).hexdigest() != proof['files'][path.name]:
             raise ValueError('Core modem broker asset fingerprint changed')
+    return script
 
 
 try:
     check()
-except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-    print('Cannot unpack Networking modem provider: first install a paired Core modem broker.', file=sys.stderr)
-    sys.exit(1)
+except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+    sys.exit('Cannot unpack Networking modem provider: first install the paired Core modem brokers. ' + str(error))
