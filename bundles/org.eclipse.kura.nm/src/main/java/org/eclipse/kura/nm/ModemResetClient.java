@@ -19,6 +19,7 @@ import org.freedesktop.dbus.exceptions.DBusException;
 final class ModemResetClient {
 
     private static final String SCRIPT = "/opt/eclipse/kura/bin/kura_modem_reset.py";
+    private static final UUID READ_SCOPE = new UUID(0, 0);
     private static Operation pending;
 
     private ModemResetClient() {
@@ -55,11 +56,11 @@ final class ModemResetClient {
             return;
         }
 
-        UUID id = UUID.randomUUID();
-        Reply scope = execute("scope", id);
+        Reply scope = execute("ready", READ_SCOPE);
         if (!scope.hasProof()) {
-            throw new DBusException("Cannot establish paired modem reset Root");
+            throw new DBusException("Cannot admit a new paired modem reset");
         }
+        UUID id = UUID.randomUUID();
         Operation operation = new Operation(device, scope.proof(), id);
         pending = operation;
         Reply result = execute("reset:" + operation.scope() + ":" + device, id);
