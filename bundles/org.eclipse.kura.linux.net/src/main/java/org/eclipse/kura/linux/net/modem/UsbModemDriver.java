@@ -12,8 +12,11 @@
  *******************************************************************************/
 package org.eclipse.kura.linux.net.modem;
 
+import java.io.IOException;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
 import org.eclipse.kura.KuraException;
-import org.eclipse.kura.executor.Command;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.internal.linux.net.modem.GatewayModemDriver;
 import org.eclipse.kura.usb.UsbModemDevice;
@@ -40,12 +43,12 @@ public class UsbModemDriver {
 
     public int install(CommandExecutorService executorService) {
         logger.info("installing driver: {}", this.name);
-        return manageDriver(executorService, "modprobe");
+        return manageDriver("load");
     }
 
     public int remove(CommandExecutorService executorService) {
         logger.info("removing driver: {}", this.name);
-        return manageDriver(executorService, "rmmod");
+        return manageDriver("unload");
     }
 
     public String getName() {
@@ -147,7 +150,39 @@ public class UsbModemDriver {
         }
     }
 
-    private Integer manageDriver(CommandExecutorService executorService, String command) {
-        return executorService.execute(new Command(new String[] { command, this.name })).getExitStatus().getExitCode();
+    private int manageDriver(String action) {
+        String operation = UUID.randomUUID().toString();
+        ProcessBuilder command = new ProcessBuilder("/usr/bin/python3", "-I", "-B",
+                "/opt/eclipse/kura/bin/kura_modem_driver.py", "client", action, this.name,
+                this.vendor + ":" + this.product, operation);
+        command.environment().clear();
+        command.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        command.redirectError(ProcessBuilder.Redirect.DISCARD);
+        Process client = null;
+        try {
+            client = command.start();
+            if (client.waitFor(35, TimeUnit.SECONDS)) {
+                int status = client.exitValue();
+                if (status == 0) {
+                    return 0;
+                }
+                if (status == 1) {
+                    logger.warn("Modem driver operation {} was refused", operation);
+                    return 1;
+                }
+            }
+            logger.warn("Modem driver operation {} has an unknown outcome", operation);
+        } catch (IOException e) {
+            logger.warn("The installed modem driver client could not start", e);
+            return 1;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            logger.warn("Modem driver operation {} has an unknown outcome", operation);
+        } finally {
+            if (client != null && client.isAlive()) {
+                client.destroyForcibly();
+            }
+        }
+        return 2;
     }
 }
