@@ -131,7 +131,7 @@ public class ModemTaskScheduler {
                 }
                 this.isConnectionScheduled.set(false);
                 if (this.nmDbusConnector.isPresent()) {
-                    this.nmDbusConnector.get().resetModem(this.device);
+                    this.nmDbusConnector.get().resetModem(this.device, this.deviceId);
                     logger.info("Modem reset successful for modem {} with path {}", this.deviceId,
                             this.device.getObjectPath());
                 } else {

@@ -249,7 +249,7 @@ public class ModemTaskSchedulerTest {
     }
 
     private void thenModemIsReset() throws DBusException {
-        verify(this.nmDbusConnector).resetModem(this.device);
+        verify(this.nmDbusConnector).resetModem(this.device, "1-4");
     }
 
     private void advanceTime(int seconds) {

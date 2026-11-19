@@ -846,8 +846,8 @@ public class NMDbusConnector {
         return NMDeviceState.NM_DEVICE_STATE_ACTIVATED.equals(deviceState);
     }
 
-    void resetModem(Device device) throws DBusException {
-        ModemResetClient.reset(device.getObjectPath());
+    void resetModem(Device device, String deviceId) throws DBusException {
+        ModemResetClient.reset(device.getObjectPath(), deviceId);
     }
 
     public Optional<Modem> getModem(Device device) throws DBusException {

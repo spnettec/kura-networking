@@ -25,7 +25,7 @@ final class ModemResetClient {
     private ModemResetClient() {
     }
 
-    private record Operation(String device, String scope, UUID id) {
+    private record Operation(String target, String scope, UUID id) {
         DBusException unknown() {
             return new DBusException("Modem reset outcome UNKNOWN (" + this.id + ", " + this.scope + ")");
         }
@@ -37,15 +37,17 @@ final class ModemResetClient {
         }
     }
 
-    static synchronized void reset(String device) throws DBusException {
-        if (!device.matches("/org/freedesktop/NetworkManager/Devices/[0-9]{1,10}")) {
+    static synchronized void reset(String device, String deviceId) throws DBusException {
+        if (!device.matches("/org/freedesktop/NetworkManager/Devices/[0-9]{1,10}")
+                || !deviceId.matches("[a-zA-Z0-9_.:@-]{1,96}")) {
             throw new DBusException("Invalid NetworkManager modem device");
         }
+        String target = device + ":" + deviceId;
         Operation original = pending;
         if (original != null) {
             // Only query against the Root that admitted the original operation.
             // Acknowledging its receipt consumes this scheduler invocation.
-            if (!device.equals(original.device())) {
+            if (!target.equals(original.target())) {
                 throw original.unknown();
             }
             Reply scope = execute("scope", original.id());
@@ -61,9 +63,9 @@ final class ModemResetClient {
             throw new DBusException("Cannot admit a new paired modem reset");
         }
         UUID id = UUID.randomUUID();
-        Operation operation = new Operation(device, scope.proof(), id);
+        Operation operation = new Operation(target, scope.proof(), id);
         pending = operation;
-        Reply result = execute("reset:" + operation.scope() + ":" + device, id);
+        Reply result = execute("reset:" + operation.scope() + ":" + target, id);
         if (result.code() == 1) {
             pending = null;
             throw new DBusException("Modem reset refused (" + id + ")");
