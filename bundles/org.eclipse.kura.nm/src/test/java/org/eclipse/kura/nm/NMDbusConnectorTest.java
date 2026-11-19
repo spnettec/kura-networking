@@ -1006,6 +1006,45 @@ public class NMDbusConnectorTest {
     }
 
     @Test
+    void modemNatObservationRequiresAnActivatedDataInterfaceWithIpv4() throws Exception {
+        givenBasicMockedDbusConnector();
+        givenMockedDevice("1-5", "ttyACM17", NMDeviceType.NM_DEVICE_TYPE_MODEM,
+                NMDeviceState.NM_DEVICE_STATE_ACTIVATED, true, false, false);
+        givenMockedDeviceList();
+        when(this.dbusConnection.getDBusOwnerName("org.freedesktop.ModemManager1")).thenReturn(":1.5");
+
+        Properties device = mock(Properties.class);
+        doReturn(device).when(this.dbusConnection).getRemoteObject(":1.4", "/mock/device/ttyACM17", Properties.class);
+        var ipv4 = new DBusPath("/org/freedesktop/NetworkManager/IP4Config/18");
+        Properties ipConfiguration = mock(Properties.class);
+        doReturn(ipConfiguration).when(this.dbusConnection).getRemoteObject(":1.4", ipv4.getPath(), Properties.class);
+        when(ipConfiguration.Get("org.freedesktop.NetworkManager.IP4Config", "AddressData"))
+                .thenReturn(List.of(Map.of("address", new Variant<>("192.0.2.15"))));
+        Map<String, Variant<?>> snapshot = new HashMap<>(Map.of(
+                "DeviceType", new Variant<>(new UInt32(8)),
+                "State", new Variant<>(new UInt32(30)),
+                "Ip4Config", new Variant<>(ipv4),
+                "ActiveConnection", new Variant<>(new DBusPath("/org/freedesktop/NetworkManager/ActiveConnection/5")),
+                "IpInterface", new Variant<>("ppp47"),
+                "Udi", new Variant<>("/org/freedesktop/ModemManager1/Modem/3")));
+        when(device.GetAll("org.freedesktop.NetworkManager.Device")).thenAnswer(invocation -> new HashMap<>(snapshot));
+
+        assertEquals(Map.of(), this.instanceNMDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-5")));
+        snapshot.put("State", new Variant<>(new UInt32(100)));
+        assertEquals(Map.of("1-5", "ppp47"),
+                this.instanceNMDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-5")));
+        snapshot.put("Ip4Config", new Variant<>(new DBusPath("/")));
+        assertEquals(Map.of(), this.instanceNMDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-5")));
+
+        snapshot.put("Ip4Config", new Variant<>(ipv4));
+        Map<String, Variant<?>> renamed = new HashMap<>(snapshot);
+        renamed.put("IpInterface", new Variant<>("ppp49"));
+        when(device.GetAll("org.freedesktop.NetworkManager.Device")).thenReturn(snapshot, renamed);
+        org.junit.jupiter.api.Assertions.assertThrows(DBusException.class,
+                () -> this.instanceNMDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-5")));
+    }
+
+    @Test
     public void getEthernetInterfaceStatusShouldWork() throws DBusException, IOException {
         givenBasicMockedDbusConnector();
         givenMockedDevice(

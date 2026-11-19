@@ -54,6 +54,7 @@ import org.eclipse.kura.nm.NMDbusConnector;
 import org.eclipse.kura.nm.NetworkProperties;
 import org.eclipse.kura.nm.configuration.writer.DhcpServerConfigWriter;
 import org.eclipse.kura.security.keystore.KeystoreService;
+import org.freedesktop.dbus.exceptions.DBusException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
@@ -179,6 +180,92 @@ public class NMConfigurationServiceImplTest {
         } finally {
             restoreFirewallProvider(previous);
         }
+    }
+
+    @Test
+    void modemNatUsesOnlyLiveInterfacesAndWithdrawsDisconnectedMembership() throws Exception {
+        givenNetworkConfigurationService();
+        this.properties.putAll(modemNatProperties(true));
+        this.natWriters.close();
+        List<List<?>> arguments = new ArrayList<>();
+        this.natWriters = Mockito.mockConstruction(FirewallNatConfigWriter.class,
+                (writer, context) -> arguments.add(List.of(context.arguments().get(1), context.arguments().get(2))));
+        when(this.nmDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-4")))
+                .thenReturn(Map.of())
+                .thenReturn(Map.of("1-4", "ppp7"))
+                .thenThrow(new DBusException("missing NM observation"))
+                .thenReturn(Map.of("1-4", "ppp9"))
+                .thenReturn(Map.of("1-4", "ppp9"))
+                .thenReturn(Map.of());
+        whenServiceIsActivated();
+        for (int i = 0; i < 5; i++) {
+            refreshModemNat();
+        }
+        assertEquals(List.of(
+                List.of(List.of(), List.of("lan0")),
+                List.of(List.of("ppp7"), List.of("lan0")),
+                List.of(List.of("ppp9"), List.of("lan0")),
+                List.of(List.of(), List.of("lan0"))), arguments);
+        assertEquals(3, this.networkConfigurationService.getConfiguration()
+                .getConfigurationProperties().get("net.interface.1-4.config.pppNum"));
+    }
+
+    @Test
+    void offlineModemDoesNotBypassAgentNatAdmission() throws Exception {
+        String previous = System.getProperty("kura.firewall.provider");
+        try {
+            System.setProperty("kura.firewall.provider", "legacy");
+            givenNetworkConfigurationService();
+            this.properties.putAll(modemNatProperties(false));
+            whenServiceIsActivated();
+            this.posted.set(false);
+            Mockito.clearInvocations(this.nmDbusConnector);
+            System.setProperty("kura.firewall.provider", "agent");
+            this.networkConfigurationService.update(modemNatProperties(true));
+            Mockito.verify(this.nmDbusConnector, Mockito.never()).asyncApply(any());
+            Mockito.verify(this.nmDbusConnector, Mockito.never()).getActiveIpv4ModemInterfaces(any());
+            assertFalse(this.posted.get());
+        } finally {
+            restoreFirewallProvider(previous);
+        }
+    }
+
+    @Test
+    void unconfirmedModemNatWriteDoesNotRetryOnTheNextObservation() throws Exception {
+        givenNetworkConfigurationService();
+        this.properties.putAll(modemNatProperties(true));
+        this.natWriters.close();
+        this.natWriters = Mockito.mockConstruction(FirewallNatConfigWriter.class, (writer, context) -> {
+            if (context.getCount() == 2) {
+                Mockito.doThrow(new KuraException(org.eclipse.kura.KuraErrorCode.CONFIGURATION_ERROR,
+                        "modem NAT result unconfirmed")).when(writer).writeConfiguration();
+            }
+        });
+        when(this.nmDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-4")))
+                .thenReturn(Map.of()).thenReturn(Map.of("1-4", "ppp7"));
+        whenServiceIsActivated();
+        refreshModemNat();
+        refreshModemNat();
+        assertEquals(2, this.natWriters.constructed().size());
+        Mockito.verify(this.nmDbusConnector, Mockito.times(2)).getActiveIpv4ModemInterfaces(Set.of("1-4"));
+    }
+
+    private void refreshModemNat() throws Exception {
+        var topology = NMConfigurationServiceImpl.class.getDeclaredField("modemNatTopology");
+        topology.setAccessible(true);
+        var refresh = NMConfigurationServiceImpl.class.getDeclaredMethod("refreshModemNat", topology.getType());
+        refresh.setAccessible(true);
+        refresh.invoke(this.networkConfigurationService, topology.get(this.networkConfigurationService));
+    }
+
+    private Map<String, Object> modemNatProperties(boolean nat) {
+        Map<String, Object> values = natProperties(nat);
+        values.remove("net.interface.wan0.type");
+        values.remove("net.interface.wan0.config.ip4.status");
+        values.put("net.interfaces", "1-4,lan0");
+        values.put("net.interface.1-4.type", "MODEM");
+        values.put("net.interface.1-4.config.ip4.status", "netIPv4StatusEnabledWAN");
+        return values;
     }
 
     private void restoreFirewallProvider(String previous) {

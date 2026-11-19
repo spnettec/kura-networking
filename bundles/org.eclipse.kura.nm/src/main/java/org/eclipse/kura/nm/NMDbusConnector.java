@@ -16,6 +16,7 @@ package org.eclipse.kura.nm;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +59,7 @@ import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder;
 import org.freedesktop.dbus.exceptions.DBusException;
 import org.freedesktop.dbus.exceptions.DBusExecutionException;
 import org.freedesktop.dbus.interfaces.Properties;
+import org.freedesktop.dbus.types.UInt32;
 import org.freedesktop.dbus.types.Variant;
 import org.freedesktop.modemmanager1.Modem;
 import org.freedesktop.modemmanager1.modem.Location;
@@ -204,6 +206,87 @@ public class NMDbusConnector {
             }
         }
         return "";
+    }
+
+    /**
+     * Resolve configured modem IDs to their observed IPv4 data interfaces.
+     * An absent modem or a connection without IPv4 contributes no NAT endpoint.
+     */
+    public Map<String, String> getActiveIpv4ModemInterfaces(Set<String> identifiers) throws DBusException {
+        String nmOwner = this.dbusConnection.getDBusOwnerName(NM_BUS_NAME);
+        Map<String, String> interfaces = new HashMap<>();
+        for (Device device : this.networkManager.getAllDevices()) {
+            String path = device.getObjectPath();
+            Properties properties = this.dbusConnection.getRemoteObject(nmOwner, path, Properties.class);
+            Map<String, Variant<?>> snapshot = properties.GetAll(NM_DEVICE_BUS_NAME);
+            if (NMDeviceType.fromUInt32(requiredProperty(snapshot, "DeviceType", UInt32.class))
+                    != NMDeviceType.NM_DEVICE_TYPE_MODEM
+                    || NMDeviceState.fromUInt32(requiredProperty(snapshot, "State", UInt32.class))
+                            != NMDeviceState.NM_DEVICE_STATE_ACTIVATED) {
+                continue;
+            }
+            DBusPath ipv4 = requiredProperty(snapshot, "Ip4Config", DBusPath.class);
+            DBusPath active = requiredProperty(snapshot, "ActiveConnection", DBusPath.class);
+            if ("/".equals(ipv4.getPath()) || "/".equals(active.getPath())) {
+                continue;
+            }
+
+            String modem = requiredProperty(snapshot, "Udi", String.class);
+            if (!modem.matches("/org/freedesktop/ModemManager1/Modem/[0-9]+")) {
+                throw new DBusException("Activated NetworkManager modem lacks a valid ModemManager object");
+            }
+            String modemOwner = this.dbusConnection.getDBusOwnerName("org.freedesktop.ModemManager1");
+            String id;
+            try {
+                id = this.modemManager.getHardwareSysfsPath(Optional.of(modem));
+            } catch (IllegalStateException unavailable) {
+                throw new DBusException("Could not identify the active modem " + modem);
+            }
+            if (!modemOwner.equals(this.dbusConnection.getDBusOwnerName("org.freedesktop.ModemManager1"))) {
+                throw new DBusException("ModemManager changed while observing NAT interfaces");
+            }
+            if (!identifiers.contains(id)) {
+                continue;
+            }
+
+            if (!ipv4.getPath().matches("/org/freedesktop/NetworkManager/IP4Config/[0-9]+")) {
+                throw new DBusException("Invalid NetworkManager IPv4 configuration for " + id);
+            }
+            Properties ipProperties = this.dbusConnection.getRemoteObject(nmOwner, ipv4.getPath(), Properties.class);
+            Object addressData = ipProperties.Get("org.freedesktop.NetworkManager.IP4Config", "AddressData");
+            if (!(addressData instanceof List<?> addresses)) {
+                throw new DBusException("Could not read IPv4 addresses for " + id);
+            }
+            String name = requiredProperty(snapshot, "IpInterface", String.class);
+            if (addresses.isEmpty() || name.isEmpty()) {
+                continue;
+            }
+            if (!name.matches("[A-Za-z0-9_.:-]{1,15}")) {
+                throw new DBusException("Unsupported NetworkManager data interface for " + id);
+            }
+            var current = properties.GetAll(NM_DEVICE_BUS_NAME);
+            for (String field : List.of("DeviceType", "State", "Udi", "IpInterface", "Ip4Config", "ActiveConnection")) {
+                if (!Objects.equals(snapshot.get(field), current.get(field))) {
+                    throw new DBusException("NetworkManager data link changed while observing " + id);
+                }
+            }
+            if (interfaces.containsValue(name) || interfaces.putIfAbsent(id, name) != null) {
+                throw new DBusException("Ambiguous NetworkManager modem association for " + id);
+            }
+        }
+        if (!nmOwner.equals(this.dbusConnection.getDBusOwnerName(NM_BUS_NAME))) {
+            throw new DBusException("NetworkManager changed while observing NAT interfaces");
+        }
+        return Map.copyOf(interfaces);
+    }
+
+    private static <T> T requiredProperty(Map<String, Variant<?>> properties, String key, Class<T> type)
+            throws DBusException {
+        Variant<?> value = properties.get(key);
+        if (value == null || !type.isInstance(value.getValue())) {
+            throw new DBusException("Missing or invalid NetworkManager property " + key);
+        }
+        return type.cast(value.getValue());
     }
 
     private Optional<Device> getNetworkManagerDeviceByInterfaceId(String interfaceId) throws DBusException {
