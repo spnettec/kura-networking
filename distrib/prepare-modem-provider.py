@@ -16,7 +16,8 @@ def write_cohort(jar, output, bundle, protocol, implementation, client):
                 or not any(line.startswith(f'Bundle-SymbolicName: {bundle};') for line in fields)
                 or client not in archive.read(implementation)):
             raise ValueError(f'Staged Networking provider does not implement the paired {protocol} protocol')
-    names = {'Modem': 'modemProtocol', 'Bind': 'bindProtocol', 'Bind-Configuration': 'bindConfigurationProtocol'}
+    names = {'Modem': 'modemProtocol', 'Bind': 'bindProtocol',
+             'Bind-Configuration': 'bindConfigurationProtocol', 'Bind-Outcome': 'bindOutcomeProtocol'}
     with jar.open('rb') as source:
         proof = {'schema': 1, names[protocol]: 1, 'provider': jar.name,
                  'sha256': file_digest(source, 'sha256').hexdigest()}
@@ -40,9 +41,10 @@ if __name__ == '__main__':
     parser.add_argument('--bind-jar', type=Path)
     parser.add_argument('--bind-proof', type=Path)
     parser.add_argument('--bind-config-proof', type=Path)
+    parser.add_argument('--bind-outcome-proof', type=Path)
     args = parser.parse_args()
-    if len(set(map(bool, (args.bind_jar, args.bind_proof, args.bind_config_proof)))) != 1:
-        parser.error('Provide the staged BIND JAR and both proof destinations')
+    if len(set(map(bool, (args.bind_jar, args.bind_proof, args.bind_config_proof, args.bind_outcome_proof)))) != 1:
+        parser.error('Provide the staged BIND JAR and all proof destinations')
     write_cohort(args.modem_jar, args.modem_proof, 'org.eclipse.kura.linux.net', 'Modem',
                  'org/eclipse/kura/linux/net/modem/UsbModemDriver.class',
                  b'/opt/eclipse/kura/bin/kura_modem_driver.py')
@@ -54,4 +56,8 @@ if __name__ == '__main__':
                      'Bind-Configuration',
                      'org/eclipse/kura/internal/linux/systemd/net/dns/LinuxDnsServerSystemD.class',
                      b'kura_bind_config.py')
+        write_cohort(args.bind_jar, args.bind_outcome_proof, 'org.eclipse.kura.linux.systemd.provider',
+                     'Bind-Outcome',
+                     'org/eclipse/kura/internal/linux/systemd/net/dns/LinuxDnsServerSystemD.class',
+                     b'kura_bind_outcomes.py')
     embed_preinst(args.preinst)

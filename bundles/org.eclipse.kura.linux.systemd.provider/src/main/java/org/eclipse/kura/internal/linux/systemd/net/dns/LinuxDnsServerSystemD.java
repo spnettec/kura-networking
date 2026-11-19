@@ -12,7 +12,9 @@
  *******************************************************************************/
 package org.eclipse.kura.internal.linux.systemd.net.dns;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -45,9 +47,12 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
 
     private static final Path BIND_CONFIGURATION = BIND_COHORT.resolveSibling("kura_bind_config.py");
 
+    private static final Path BIND_OUTCOME_PROTOCOL = BIND_COHORT.resolveSibling("kura_bind_outcomes.py");
+
     private final String dnsCommand;
     private final boolean useBindBroker;
     private final boolean useConfigurationBroker;
+    private final boolean useOutcomeProtocol;
     private UUID unresolvedBindRequest;
 
     public LinuxDnsServerSystemD() throws KuraException {
@@ -63,6 +68,7 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         // back to the legacy systemctl path on the same installation.
         this.useBindBroker = Files.exists(BIND_COHORT, LinkOption.NOFOLLOW_LINKS);
         this.useConfigurationBroker = Files.exists(BIND_CONFIGURATION, LinkOption.NOFOLLOW_LINKS);
+        this.useOutcomeProtocol = Files.exists(BIND_OUTCOME_PROTOCOL, LinkOption.NOFOLLOW_LINKS);
     }
 
     @Override
@@ -146,26 +152,61 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
                     "Unresolved BIND operation " + this.unresolvedBindRequest);
         }
         UUID id = UUID.randomUUID();
-        // Keep the original ID on a lost or ambiguous reply and prevent a
-        // subsequent monitor pass from dispatching an operation with a new ID.
+        String scope = this.useOutcomeProtocol ? readScope(id) : null;
+        // A missing result leaves the durable receipt fence closed. Acknowledge
+        // only after this JVM has observed a successful original response.
         this.unresolvedBindRequest = id;
-        CommandStatus status = bindCommand(action, id);
+        ByteArrayOutputStream reply = new ByteArrayOutputStream();
+        String request = scope == null ? action : "scoped:" + scope + ":" + action;
+        CommandStatus status = bindCommand(request, id, reply);
+        if (status.getExitStatus().isSuccessful()) {
+            if (scope != null) {
+                String token = reply.toString(StandardCharsets.US_ASCII).strip();
+                if (!isProof(token)
+                        || !bindCommand("acknowledge:" + scope + ":" + token, id).getExitStatus().isSuccessful()) {
+                    throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR,
+                            "BIND acknowledgment UNKNOWN (" + id + ", " + scope + ")");
+                }
+            }
+            this.unresolvedBindRequest = null;
+            return;
+        }
+
         int exitCode = status.getExitStatus().getExitCode();
-        if (exitCode == 0 || exitCode == 1) {
+        if (exitCode == 1) {
             this.unresolvedBindRequest = null;
         }
-        if (!status.getExitStatus().isSuccessful()) {
-            String outcome = exitCode == 1 ? "REFUSED" : "UNKNOWN";
-            String verb = action.startsWith("configure:") ? "configure" : action;
-            throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR,
-                    "BIND " + verb + " " + outcome + " (" + id + ")");
+        String outcome = exitCode == 1 ? "REFUSED" : "UNKNOWN";
+        String verb = action.startsWith("configure:") ? "configure" : action;
+        String reference = scope == null ? id.toString() : id + ", " + scope;
+        throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR, "BIND " + verb + " " + outcome + " (" + reference + ")");
+    }
+
+    private String readScope(UUID id) throws KuraException {
+        ByteArrayOutputStream reply = new ByteArrayOutputStream();
+        CommandStatus status = bindCommand("scope", id, reply);
+        String scope = reply.toString(StandardCharsets.US_ASCII).strip();
+        if (!status.getExitStatus().isSuccessful() || !isProof(scope)) {
+            throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR, "Unpaired BIND operation scope");
         }
+        return scope;
+    }
+
+    private static boolean isProof(String value) {
+        return value.matches("[0-9a-f]{64}");
     }
 
     private CommandStatus bindCommand(String action, UUID id) {
+        return bindCommand(action, id, null);
+    }
+
+    private CommandStatus bindCommand(String action, UUID id, ByteArrayOutputStream output) {
         Command command = new Command(new String[] { "/usr/bin/python3", "-I", "-B", BIND_CLIENT.toString(),
                 "client", action, id.toString() });
-        command.setTimeout(action.startsWith("configure:") ? 65 : 48);
+        command.setTimeout(action.contains("configure:") ? 65 : 48);
+        if (output != null) {
+            command.setOutputStream(output);
+        }
         return getCommandExecutorService().execute(command);
     }
 
