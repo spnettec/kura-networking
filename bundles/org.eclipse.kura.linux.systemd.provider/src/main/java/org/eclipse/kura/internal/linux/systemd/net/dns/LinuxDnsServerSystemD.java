@@ -13,9 +13,15 @@
 package org.eclipse.kura.internal.linux.systemd.net.dns;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.UUID;
 
 import org.eclipse.kura.KuraErrorCode;
 import org.eclipse.kura.KuraException;
+import org.eclipse.kura.executor.Command;
+import org.eclipse.kura.executor.CommandStatus;
 import org.eclipse.kura.linux.net.dns.LinuxDnsServer;
 import org.eclipse.kura.net.dns.DnsServerService;
 
@@ -26,7 +32,13 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
     private static final String BIND9_SERVICE_UNIT_LOC = "/lib/systemd/system/bind9.service";
     private static final String NAMED_SERVICE_UNIT_LOC = "/lib/systemd/system/named.service";
 
-    private String dnsCommand;
+    private static final Path BIND_CLIENT = Path.of("/opt/eclipse/kura/bin/kura_bind_service.py");
+
+    private static final Path BIND_COHORT = Path.of("/usr/libexec/kura-bind-service/cohort.json");
+
+    private final String dnsCommand;
+    private final boolean useBindBroker;
+    private UUID unresolvedBindRequest;
 
     public LinuxDnsServerSystemD() throws KuraException {
 
@@ -37,6 +49,73 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         } else {
             throw new KuraException(KuraErrorCode.SERVICE_UNAVAILABLE, "bind9 or named");
         }
+        // Select the installed protocol once. A failed request must never fall
+        // back to the legacy systemctl path on the same installation.
+        this.useBindBroker = Files.exists(BIND_COHORT, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    @Override
+    public boolean isRunning() {
+        if (!this.useBindBroker) {
+            return super.isRunning();
+        }
+        return bindCommand("status", UUID.randomUUID()).getExitStatus().isSuccessful();
+    }
+
+    @Override
+    public void start() throws KuraException {
+        if (this.useBindBroker) {
+            // A single broker operation replaces the two-step stop/start path.
+            changeBindService("restart");
+        } else {
+            super.start();
+        }
+    }
+
+    @Override
+    public void stop() throws KuraException {
+        if (this.useBindBroker) {
+            changeBindService("stop");
+        } else {
+            super.stop();
+        }
+    }
+
+    @Override
+    public void restart() throws KuraException {
+        if (this.useBindBroker) {
+            changeBindService("restart");
+        } else {
+            super.restart();
+        }
+    }
+
+    private synchronized void changeBindService(String action) throws KuraException {
+        if (this.unresolvedBindRequest != null) {
+            throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR,
+                    "Unresolved BIND operation " + this.unresolvedBindRequest);
+        }
+        UUID id = UUID.randomUUID();
+        // Keep the original ID on a lost or ambiguous reply and prevent a
+        // subsequent monitor pass from dispatching an operation with a new ID.
+        this.unresolvedBindRequest = id;
+        CommandStatus status = bindCommand(action, id);
+        int exitCode = status.getExitStatus().getExitCode();
+        if (exitCode == 0 || exitCode == 1) {
+            this.unresolvedBindRequest = null;
+        }
+        if (!status.getExitStatus().isSuccessful()) {
+            String outcome = exitCode == 1 ? "REFUSED" : "UNKNOWN";
+            throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR,
+                    "BIND " + action + " " + outcome + " (" + id + ")");
+        }
+    }
+
+    private CommandStatus bindCommand(String action, UUID id) {
+        Command command = new Command(new String[] { "/usr/bin/python3", "-I", "-B", BIND_CLIENT.toString(),
+                "client", action, id.toString() });
+        command.setTimeout(48);
+        return getCommandExecutorService().execute(command);
     }
 
     @Override
