@@ -142,6 +142,9 @@ public class DhcpServerManager {
     }
 
     public static String getLeasesFilename(String interfaceName) {
+        if (ManagedDhcpClient.available()) {
+            return "/var/lib/kura-dhcp-leases/dnsmasq.leases";
+        }
         StringBuilder sb = new StringBuilder(LEASES_FILE_DIR);
         if (dhcpServerTool == DhcpServerTool.NONE) {
             return sb.toString();

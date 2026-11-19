@@ -29,6 +29,9 @@ state=$(systemctl show kura.service -p LoadState --value) || { [ "${state}" = no
 if [ "${state}" != not-found ]; then
     systemctl stop kura.service
 fi
+if [ -f /usr/lib/systemd/system/kura-dhcp.service ]; then
+    systemctl stop kura-dhcp.service
+fi
 LOG=/var/log/kura_network_remove_$(date +%Y%m%d%H%M).log
 if ! bash /opt/eclipse/kura/libexec/addons/networking/kura_network_uninstall.sh remove /opt/eclipse kura 2>&1 | tee -a "$LOG" | systemd-cat -t Kura; then
     echo "Kura networking uninstallation failed."

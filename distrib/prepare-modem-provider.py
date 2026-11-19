@@ -17,7 +17,8 @@ def write_cohort(jar, output, bundle, protocol, implementation, client):
                 or client not in archive.read(implementation)):
             raise ValueError(f'Staged Networking provider does not implement the paired {protocol} protocol')
     names = {'Modem': 'modemProtocol', 'Bind': 'bindProtocol',
-             'Bind-Configuration': 'bindConfigurationProtocol', 'Bind-Outcome': 'bindOutcomeProtocol'}
+             'Bind-Configuration': 'bindConfigurationProtocol', 'Bind-Outcome': 'bindOutcomeProtocol',
+             'Dhcp': 'dhcpProtocol', 'Dhcp-Nm': 'dhcpNmProtocol'}
     with jar.open('rb') as source:
         proof = {'schema': 1, names[protocol]: 1, 'provider': jar.name,
                  'sha256': file_digest(source, 'sha256').hexdigest()}
@@ -42,7 +43,12 @@ if __name__ == '__main__':
     parser.add_argument('--bind-proof', type=Path)
     parser.add_argument('--bind-config-proof', type=Path)
     parser.add_argument('--bind-outcome-proof', type=Path)
+    parser.add_argument('--dhcp-proof', type=Path)
+    parser.add_argument('--dhcp-nm-jar', type=Path)
+    parser.add_argument('--dhcp-nm-proof', type=Path)
     args = parser.parse_args()
+    if len(set(map(bool, (args.dhcp_proof, args.dhcp_nm_jar, args.dhcp_nm_proof)))) != 1:
+        parser.error('Provide the staged NM JAR and both DHCP proof destinations')
     if len(set(map(bool, (args.bind_jar, args.bind_proof, args.bind_config_proof, args.bind_outcome_proof)))) != 1:
         parser.error('Provide the staged BIND JAR and all proof destinations')
     write_cohort(args.modem_jar, args.modem_proof, 'org.eclipse.kura.linux.net', 'Modem',
@@ -60,4 +66,11 @@ if __name__ == '__main__':
                      'Bind-Outcome',
                      'org/eclipse/kura/internal/linux/systemd/net/dns/LinuxDnsServerSystemD.class',
                      b'kura_bind_outcomes.py')
+    if args.dhcp_proof:
+        write_cohort(args.modem_jar, args.dhcp_proof, 'org.eclipse.kura.linux.net', 'Dhcp',
+                     'org/eclipse/kura/linux/net/dhcp/ManagedDhcpClient.class',
+                     b'/opt/eclipse/kura/bin/kura_dhcp_service.py')
+        write_cohort(args.dhcp_nm_jar, args.dhcp_nm_proof, 'org.eclipse.kura.nm', 'Dhcp-Nm',
+                     'org/eclipse/kura/nm/configuration/monitor/DhcpServerMonitor.class',
+                     b'org/eclipse/kura/linux/net/dhcp/ManagedDhcpClient')
     embed_preinst(args.preinst)

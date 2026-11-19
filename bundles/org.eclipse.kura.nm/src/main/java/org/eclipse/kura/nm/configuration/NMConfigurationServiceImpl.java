@@ -17,6 +17,7 @@ import java.security.KeyStore.PrivateKeyEntry;
 import java.security.KeyStore.TrustedCertificateEntry;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -38,6 +39,7 @@ import org.eclipse.kura.configuration.Password;
 import org.eclipse.kura.configuration.SelfConfiguringComponent;
 import org.eclipse.kura.crypto.CryptoService;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dhcp.ManagedDhcpClient.InterfaceConfiguration;
 import org.eclipse.kura.linux.net.util.LinuxNetworkUtil;
 import org.eclipse.kura.net.NetInterfaceStatus;
 import org.eclipse.kura.net.NetInterfaceType;
@@ -577,6 +579,23 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
     }
 
     private void writeDhcpServerConfiguration(Set<String> interfaceNames) {
+        if (this.dhcpServerMonitor.usesManagedConfiguration()) {
+            List<InterfaceConfiguration> configurations = new ArrayList<>();
+            try {
+                Set<String> configured = NetworkConfigurationServiceCommon
+                        .getNetworkInterfaceNamesInConfig(this.networkProperties.getProperties());
+                for (String interfaceName : configured) {
+                    if (isDhcpServerValid(interfaceName)) {
+                        configurations.add(buildDhcpServerConfigWriter(interfaceName, this.networkProperties)
+                                .buildManagedConfiguration());
+                    }
+                }
+                this.dhcpServerMonitor.setManagedConfiguration(configurations);
+            } catch (UnknownHostException | KuraException e) {
+                logger.error("Failed to prepare the managed DHCP server configuration", e);
+            }
+            return;
+        }
         interfaceNames.forEach(interfaceName -> {
             if (isDhcpServerValid(interfaceName)) {
                 DhcpServerConfigWriter dhcpServerConfigWriter = buildDhcpServerConfigWriter(interfaceName,

@@ -28,6 +28,7 @@ import org.eclipse.kura.KuraException;
 import org.eclipse.kura.util.net.NetworkUtil;
 import org.eclipse.kura.linux.net.dhcp.DhcpServerConfigConverter;
 import org.eclipse.kura.linux.net.dhcp.DhcpServerManager;
+import org.eclipse.kura.linux.net.dhcp.ManagedDhcpClient.InterfaceConfiguration;
 import org.eclipse.kura.net.IP4Address;
 import org.eclipse.kura.net.IPAddress;
 import org.eclipse.kura.net.dhcp.DhcpServerCfg;
@@ -90,6 +91,11 @@ public class DhcpServerConfigWriter {
         } catch (Exception e) {
             throw new KuraException(KuraErrorCode.CONFIGURATION_ERROR, WRITE_ERROR_MESSAGE + this.interfaceName, e);
         }
+    }
+
+    public InterfaceConfiguration buildManagedConfiguration() throws UnknownHostException, KuraException {
+        DhcpServerConfigIP4 configuration = buildDhcpServerConfiguration();
+        return new InterfaceConfiguration(configuration.getDnsServers().get(0), configuration);
     }
 
     private DhcpServerConfigIP4 buildDhcpServerConfiguration() throws UnknownHostException, KuraException {

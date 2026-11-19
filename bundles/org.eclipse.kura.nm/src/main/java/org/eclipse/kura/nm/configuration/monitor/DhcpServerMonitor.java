@@ -12,6 +12,7 @@
  *******************************************************************************/
 package org.eclipse.kura.nm.configuration.monitor;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -22,6 +23,8 @@ import java.util.concurrent.TimeUnit;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.linux.net.dhcp.DhcpServerManager;
+import org.eclipse.kura.linux.net.dhcp.ManagedDhcpClient;
+import org.eclipse.kura.linux.net.dhcp.ManagedDhcpClient.InterfaceConfiguration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -30,13 +33,26 @@ public class DhcpServerMonitor {
     private static final Logger logger = LoggerFactory.getLogger(DhcpServerMonitor.class);
 
     private final Map<String, Boolean> dhcpServerInterfaceConfiguration;
+    private final ManagedDhcpClient managedClient;
+    private volatile List<InterfaceConfiguration> managedConfiguration;
     protected DhcpServerManager dhcpServerManager;
     private ScheduledExecutorService worker;
     private ScheduledFuture<?> handle;
 
     public DhcpServerMonitor(CommandExecutorService commandExecutorService) {
         this.dhcpServerInterfaceConfiguration = new ConcurrentHashMap<>();
-        setDhcpServerManager(new DhcpServerManager(commandExecutorService));
+        this.managedClient = ManagedDhcpClient.available() ? new ManagedDhcpClient(commandExecutorService) : null;
+        if (this.managedClient == null) {
+            setDhcpServerManager(new DhcpServerManager(commandExecutorService));
+        }
+    }
+
+    public boolean usesManagedConfiguration() {
+        return this.managedClient != null;
+    }
+
+    public void setManagedConfiguration(List<InterfaceConfiguration> configurations) {
+        this.managedConfiguration = List.copyOf(configurations);
     }
 
     protected void setDhcpServerManager(DhcpServerManager dhcpServerManager) {
@@ -50,7 +66,7 @@ public class DhcpServerMonitor {
 
     public void stop() {
         if (this.handle != null) {
-            this.handle.cancel(true);
+            this.handle.cancel(this.managedClient == null);
         }
         if (this.worker != null) {
             this.worker.shutdown();
@@ -63,6 +79,7 @@ public class DhcpServerMonitor {
 
     public void clear() {
         this.dhcpServerInterfaceConfiguration.clear();
+        this.managedConfiguration = null;
     }
 
     public void disable(String interfaceName) {org.eclipse.kura.nm.NetworkOwnership.runLegacy(()->disableLegacy(interfaceName));}
@@ -78,6 +95,17 @@ public class DhcpServerMonitor {
 
     private void monitor() {org.eclipse.kura.nm.NetworkOwnership.runLegacy(this::monitorLegacy);}
     private void monitorLegacy() {
+        if (this.managedClient != null) {
+            List<InterfaceConfiguration> desired = this.managedConfiguration;
+            if (desired != null) {
+                try {
+                    this.managedClient.reconcile(desired);
+                } catch (KuraException e) {
+                    logger.warn("Failed to reconcile the managed DHCP server", e);
+                }
+            }
+            return;
+        }
         this.dhcpServerInterfaceConfiguration.entrySet().forEach(entry -> {
             String interfaceName = entry.getKey();
             boolean enable = entry.getValue();
