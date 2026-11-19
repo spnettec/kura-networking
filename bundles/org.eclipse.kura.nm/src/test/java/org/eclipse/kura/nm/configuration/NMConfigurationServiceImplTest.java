@@ -858,7 +858,8 @@ public class NMConfigurationServiceImplTest {
     private void thenComponentDefinitionHasCorrectNumberOfResources() {
         assertEquals(105, this.retrievedProperties.size());
         assertNotNull(this.ads);
-        assertEquals(155, this.ads.size());
+        assertEquals(159, this.ads.size());
+        assertEquals(4, this.ads.stream().filter(ad -> ad.getId().endsWith(".config.ip6.dnsProxy.enabled")).count());
         assertFalse(this.ads.stream().anyMatch(ad -> ad.getId().endsWith(".config.802-1x.password")));
     }
 
