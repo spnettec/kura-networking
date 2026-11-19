@@ -8,7 +8,7 @@ import org.eclipse.kura.net.IP6Address;
 import org.eclipse.kura.net.IPAddress;
 
 /** DNS forwarders and the LAN prefixes served by the same BIND instance. */
-public record DualStackDnsConfiguration(Set<IPAddress> forwarders, Set<NetworkPrefix> allowedNetworks) {
+public record DualStackDnsConfiguration(Set<DnsResolver> forwarders, Set<NetworkPrefix> allowedNetworks) {
 
     public DualStackDnsConfiguration {
         forwarders = Set.copyOf(forwarders);

@@ -27,6 +27,7 @@ import org.eclipse.kura.KuraErrorCode;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.executor.Command;
 import org.eclipse.kura.executor.CommandStatus;
+import org.eclipse.kura.linux.net.dns.DnsResolver;
 import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
 import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration;
 import org.eclipse.kura.linux.net.dns.LinuxDnsServer;
@@ -55,6 +56,7 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
     private static final Path BIND_LAN_LISTENER = BIND_COHORT.resolveSibling("lan-listener-v1");
 
     private static final Path BIND_DUAL_STACK = BIND_COHORT.resolveSibling("lan-dual-stack-v1");
+    private static final Path BIND_SCOPED_RESOLVERS = BIND_COHORT.resolveSibling("lan-scoped-forwarders-v1");
 
     private final String dnsCommand;
     private final boolean useBindBroker;
@@ -177,6 +179,11 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
     }
 
     @Override
+    public boolean supportsScopedResolvers() {
+        return supportsDualStackLan() && Files.isRegularFile(BIND_SCOPED_RESOLVERS, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    @Override
     public synchronized boolean hasUnresolvedWrite() {
         return this.unresolvedBindRequest != null;
     }
@@ -192,16 +199,22 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
             throw new KuraException(KuraErrorCode.SERVICE_UNAVAILABLE, "Paired dual-stack BIND LAN listener");
         }
         if (config.enabled()) {
-            String forwarders = config.forwarders().stream().map(LinuxDnsServerSystemD::wireAddress).sorted()
+            boolean scoped = config.forwarders().stream().anyMatch(DnsResolver::hasZone);
+            if (scoped && !supportsScopedResolvers()) {
+                throw new KuraException(KuraErrorCode.SERVICE_UNAVAILABLE, "Paired scoped BIND forwarders");
+            }
+            String forwarders = config.forwarders().stream().map(LinuxDnsServerSystemD::wireResolver).sorted()
                     .collect(Collectors.joining(","));
             String networks = config.allowedNetworks().stream()
                     .map(prefix -> wireAddress(prefix.address()) + "/" + prefix.length()).sorted()
                     .collect(Collectors.joining(","));
-            changeBindService("configure:enable-lan-dual:" + forwarders + ":" + networks);
+            String mode = scoped ? "enable-lan-scoped" : "enable-lan-dual";
+            changeBindService("configure:" + mode + ":" + forwarders + ":" + networks);
         } else {
             changeBindService("configure:disable::");
         }
-        var v4Forwarders = config.forwarders().stream().filter(IP4Address.class::isInstance).map(IP4Address.class::cast)
+        var v4Forwarders = config.forwarders().stream().map(DnsResolver::address)
+                .filter(IP4Address.class::isInstance).map(IP4Address.class::cast)
                 .collect(Collectors.toUnmodifiableSet());
         var v4Networks = config.allowedNetworks().stream().filter(prefix -> prefix.address() instanceof IP4Address)
                 .map(prefix -> new NetworkPair<>((IP4Address) prefix.address(), prefix.length()))
@@ -212,6 +225,11 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
 
     private static String wireAddress(IPAddress address) {
         return address instanceof IP4Address ? address.getHostAddress() : HexFormat.of().formatHex(address.getAddress());
+    }
+
+    private static String wireResolver(DnsResolver resolver) {
+        String address = wireAddress(resolver.address());
+        return resolver.hasZone() ? address + "%" + resolver.interfaceName() + "@" + resolver.interfaceIndex() : address;
     }
 
     private synchronized void configure(DnsServerConfigIP4 config, String mode) throws KuraException {

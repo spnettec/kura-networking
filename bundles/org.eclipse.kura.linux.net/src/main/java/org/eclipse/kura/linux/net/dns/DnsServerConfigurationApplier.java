@@ -22,6 +22,10 @@ public interface DnsServerConfigurationApplier {
         return false;
     }
 
+    default boolean supportsScopedResolvers() {
+        return false;
+    }
+
     default boolean hasUnresolvedWrite() {
         return false;
     }

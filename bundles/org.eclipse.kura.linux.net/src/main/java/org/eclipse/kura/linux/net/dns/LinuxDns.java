@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringTokenizer;
+import java.util.stream.Collectors;
 
 import org.eclipse.kura.KuraErrorCode;
 import org.eclipse.kura.KuraException;
@@ -105,6 +106,10 @@ public class LinuxDns {
      * An empty result is valid only when the entire file was observed.
      */
     public synchronized Set<IPAddress> readDnsServers() throws IOException {
+        return readResolverEndpoints().stream().map(DnsResolver::address).collect(Collectors.toUnmodifiableSet());
+    }
+
+    public synchronized Set<DnsResolver> readResolverEndpoints() throws IOException {
         Path resolver = Path.of(this.dnsFileName);
         Path target = resolver.toRealPath();
         BasicFileAttributes before = Files.readAttributes(target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -112,7 +117,7 @@ public class LinuxDns {
             throw new IOException("Resolver configuration is not a regular file");
         }
 
-        Set<IPAddress> servers = new HashSet<>();
+        Set<DnsResolver> servers = new HashSet<>();
         try (BufferedReader reader = Files.newBufferedReader(target)) {
             String line;
             while ((line = reader.readLine()) != null) {
@@ -121,7 +126,7 @@ public class LinuxDns {
                     if (fields.length != 2) {
                         throw new IOException("Malformed nameserver directive");
                     }
-                    servers.add(IPAddress.parseHostAddress(fields[1]));
+                    servers.add(DnsResolver.parse(fields[1]));
                 }
             }
         }

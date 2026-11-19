@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.testutil.TestUtil;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dns.DnsResolver;
 import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
 import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration;
 import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration.NetworkPrefix;
@@ -69,7 +70,7 @@ public class DnsServerMonitorTest {
         this.scheduledTasks = new ScheduledTasks();
         this.dnsFactory = Mockito.mockStatic(LinuxDns.class);
         this.dns = mock(LinuxDns.class);
-        when(this.dns.readDnsServers()).thenReturn(Set.of(IPAddress.parseHostAddress("192.0.2.10")));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(DnsResolver.parse("192.0.2.10")));
         this.dnsFactory.when(LinuxDns::getInstance).thenReturn(this.dns);
     }
 
@@ -131,7 +132,7 @@ public class DnsServerMonitorTest {
     void failedResolverReadPreservesAppliedConfiguration() throws IOException {
         givenNetworkProperties();
         givenDnsServerMonitor();
-        when(this.dns.readDnsServers()).thenThrow(new IOException("Resolver was replaced"));
+        when(this.dns.readResolverEndpoints()).thenThrow(new IOException("Resolver was replaced"));
 
         whenDnsServerMonitorIsStarted();
 
@@ -160,21 +161,21 @@ public class DnsServerMonitorTest {
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier).applyLanConfiguration(initial, true);
 
-        when(this.dns.readDnsServers()).thenReturn(Set.of(second));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(second)));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier).applyLanConfiguration(switched, true);
         when(service.getConfig()).thenReturn(switched);
 
-        when(this.dns.readDnsServers()).thenReturn(Set.of(second, IPAddress.parseHostAddress("127.0.0.53")));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(second), DnsResolver.parse("127.0.0.53")));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier).applyLanConfiguration(disabled, false);
         when(service.getConfig()).thenReturn(disabled);
 
-        when(this.dns.readDnsServers()).thenReturn(Set.of(IPAddress.parseHostAddress("2001:db8::53")));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(DnsResolver.parse("2001:db8::53")));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier).applyLanConfiguration(disabled, false);
 
-        when(this.dns.readDnsServers()).thenReturn(Set.of(second));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(second)));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier, Mockito.times(2)).applyLanConfiguration(switched, true);
     }
@@ -193,13 +194,14 @@ public class DnsServerMonitorTest {
         IPAddress direct = IPAddress.parseHostAddress("192.0.2.10");
         var active = new DnsServerConfigIP4(Set.of(stub), Set.of(lan));
         var disabled = new DnsServerConfigIP4(Set.of(), Set.of(lan));
-        when(this.dns.readDnsServers()).thenReturn(Set.of(stub, direct));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(stub), new DnsResolver(direct)));
 
         whenDnsServerMonitorIsStarted();
 
         verify(applier).applyLanConfiguration(active, true);
         when(service.getConfig()).thenReturn(active);
-        when(this.dns.readDnsServers()).thenReturn(Set.of(stub, direct, IPAddress.parseHostAddress("::1")));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(stub), new DnsResolver(direct),
+                DnsResolver.parse("::1")));
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier).applyLanConfiguration(disabled, false);
     }
@@ -219,8 +221,8 @@ public class DnsServerMonitorTest {
         when(applier.supportsDualStackLan()).thenReturn(true);
         this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
         this.monitor.setNetworkProperties(this.networkProperties);
-        IPAddress resolver = IPAddress.parseHostAddress("2001:db8:2::53");
-        when(this.dns.readDnsServers()).thenReturn(Set.of(resolver));
+        DnsResolver resolver = DnsResolver.parse("2001:db8:2::53");
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(resolver));
         var lan4 = new NetworkPrefix(IPAddress.parseHostAddress("172.16.1.1"), (short) 24);
         var lan6 = new NetworkPrefix(IPAddress.parseHostAddress("fd37::"), (short) 64);
         var dual = new DualStackDnsConfiguration(Set.of(resolver), Set.of(lan4, lan6));
@@ -235,6 +237,35 @@ public class DnsServerMonitorTest {
         properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledWAN");
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verify(applier).applyDualStackLanConfiguration(onlyV4);
+    }
+
+    @Test
+    void aRecreatedZoneReappliesAResolverWithTheSameAddressAndInterfaceName() throws IOException, KuraException {
+        givenNetworkProperties();
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        when(applier.supportsScopedResolvers()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+        IPAddress address = IPAddress.parseHostAddress("fe80::53");
+        var first = new DnsResolver(address, "wan0", 12);
+        var next = new DnsResolver(address, "wan0", 13);
+        var lan = new NetworkPrefix(IPAddress.parseHostAddress("172.16.1.0"), (short) 24);
+        var established = new DualStackDnsConfiguration(Set.of(first), Set.of(lan));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(first));
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).applyDualStackLanConfiguration(established);
+        when(applier.getDualStackLanConfiguration()).thenReturn(established);
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(next));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyDualStackLanConfiguration(new DualStackDnsConfiguration(Set.of(next), Set.of(lan)));
+
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(address)));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyDualStackLanConfiguration(new DualStackDnsConfiguration(Set.of(), Set.of()));
     }
 
     @Test

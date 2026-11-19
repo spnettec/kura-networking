@@ -23,6 +23,8 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -94,6 +96,21 @@ public class LinuxDnsTest {
 
         Files.writeString(resolver, "nameserver 192.0.2.10\nnameserver invalid.test\n");
         assertThrows(IOException.class, this.linuxDns::readDnsServers);
+    }
+
+    @Test
+    void effectiveResolverReaderKeepsTheZoneAndNormalizesItsNumericForm() throws IOException {
+        var network = NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress());
+        String address = "fe80::53";
+        Path file = Path.of(this.RESOLV_FILE_PATH);
+        Files.writeString(file, "nameserver " + address + "%" + network.getName() + "\n"
+                + "nameserver " + address + "%" + network.getIndex() + "\n");
+        givenLinuxDns(this.RESOLV_FILE_PATH);
+        var endpoint = new DnsResolver(IPAddress.parseHostAddress(address), network.getName(), network.getIndex());
+        assertEquals(Set.of(endpoint), this.linuxDns.readResolverEndpoints());
+
+        Files.writeString(file, "nameserver 2001:db8::53%" + network.getName() + "\n");
+        assertThrows(IOException.class, this.linuxDns::readResolverEndpoints);
     }
 
     private void givenResolvFile(String lines) throws IOException {

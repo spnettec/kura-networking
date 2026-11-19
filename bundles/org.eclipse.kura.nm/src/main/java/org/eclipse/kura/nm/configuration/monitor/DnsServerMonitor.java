@@ -27,6 +27,7 @@ import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.net.AbstractNetInterface;
 import org.eclipse.kura.core.net.NetworkConfiguration;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dns.DnsResolver;
 import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
 import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration;
 import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration.NetworkPrefix;
@@ -149,7 +150,8 @@ public class DnsServerMonitor {
                 boolean localStubSupported = dnsServer instanceof DnsServerConfigurationApplier applier
                         && applier.supportsLanListener();
                 Set<IP4Address> forwarders = allowedNetworks.isEmpty() ? Set.of()
-                        : getEffectiveResolvers(localStubSupported).stream().filter(IP4Address.class::isInstance)
+                        : getEffectiveResolvers(localStubSupported).stream().map(DnsResolver::address)
+                                .filter(IP4Address.class::isInstance)
                                 .map(IP4Address.class::cast).collect(Collectors.toUnmodifiableSet());
                 manageDnsProxies(dnsServer, forwarders, allowedNetworks);
             }
@@ -168,15 +170,21 @@ public class DnsServerMonitor {
         for (var config : networkConfiguration.getNetInterfaceConfigs()) {
             addIpv6DnsLan(config, networks);
         }
-        Set<IPAddress> forwarders = networks.isEmpty() ? Set.of() : getEffectiveResolvers(applier.supportsLanListener())
-                .stream()
-                .filter(address -> !address.isAnyLocalAddress() && !address.isMulticastAddress()
-                        && !(address instanceof IP6Address && address.isLinkLocalAddress()))
-                .collect(Collectors.toUnmodifiableSet());
+        boolean scoped = applier.supportsScopedResolvers();
+        Set<DnsResolver> forwarders = networks.isEmpty() ? Set.of() : getEffectiveResolvers(applier.supportsLanListener())
+                .stream().filter(resolver -> canForward(resolver, scoped)).collect(Collectors.toUnmodifiableSet());
         var desired = new DualStackDnsConfiguration(forwarders, forwarders.isEmpty() ? Set.of() : networks);
         if (!desired.equals(applier.getDualStackLanConfiguration())) {
             applier.applyDualStackLanConfiguration(desired);
         }
+    }
+
+    private boolean canForward(DnsResolver resolver, boolean scoped) {
+        IPAddress address = resolver.address();
+        if (address instanceof IP6Address && address.isLinkLocalAddress()) {
+            return scoped && resolver.hasZone();
+        }
+        return !address.isAnyLocalAddress() && !address.isMulticastAddress();
     }
 
     private void addIpv6DnsLan(NetInterfaceConfig<?> config, Set<NetworkPrefix> networks) throws IOException {
@@ -259,15 +267,15 @@ public class DnsServerMonitor {
                 && dhcpServerConfig.isPassDns();
     }
 
-    private Set<IPAddress> getEffectiveResolvers(boolean localStubSupported) throws IOException {
-        Set<IPAddress> dnsServers = this.dnsUtil.readDnsServers();
-        List<IPAddress> loopback = dnsServers.stream().filter(IPAddress::isLoopbackAddress).toList();
+    private Set<DnsResolver> getEffectiveResolvers(boolean localStubSupported) throws IOException {
+        Set<DnsResolver> dnsServers = this.dnsUtil.readResolverEndpoints();
+        var loopback = dnsServers.stream().filter(resolver -> resolver.address().isLoopbackAddress()).toList();
         if (!loopback.isEmpty()) {
-            if (loopback.size() == 1 && loopback.getFirst() instanceof IP4Address stub
+            if (loopback.size() == 1 && loopback.getFirst().address() instanceof IP4Address stub
                     && LOCAL_RESOLVER_STUBS.contains(stub.getHostAddress())
                     && localStubSupported) {
                 // The OS stub selects the upstream by domain and link.
-                return Set.of(stub);
+                return Set.of(loopback.getFirst());
             }
             logger.debug("The effective DNS stub cannot be used by the installed DNS proxy");
             return Set.of();
