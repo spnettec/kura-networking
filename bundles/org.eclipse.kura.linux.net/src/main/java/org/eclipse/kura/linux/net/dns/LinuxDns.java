@@ -20,10 +20,14 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.StringTokenizer;
 
@@ -94,6 +98,40 @@ public class LinuxDns {
             logger.error("", e);
         }
         return servers;
+    }
+
+    /**
+     * Read the effective resolver configuration without creating or changing it.
+     * An empty result is valid only when the entire file was observed.
+     */
+    public synchronized Set<IPAddress> readDnsServers() throws IOException {
+        Path resolver = Path.of(this.dnsFileName);
+        Path target = resolver.toRealPath();
+        BasicFileAttributes before = Files.readAttributes(target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!before.isRegularFile()) {
+            throw new IOException("Resolver configuration is not a regular file");
+        }
+
+        Set<IPAddress> servers = new HashSet<>();
+        try (BufferedReader reader = Files.newBufferedReader(target)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String[] fields = line.split("[#;]", 2)[0].strip().split("\\s+");
+                if (NAMESERVER.equals(fields[0])) {
+                    if (fields.length != 2) {
+                        throw new IOException("Malformed nameserver directive");
+                    }
+                    servers.add(IPAddress.parseHostAddress(fields[1]));
+                }
+            }
+        }
+
+        BasicFileAttributes after = Files.readAttributes(target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!target.equals(resolver.toRealPath()) || !Objects.equals(before.fileKey(), after.fileKey())
+                || before.size() != after.size() || !before.lastModifiedTime().equals(after.lastModifiedTime())) {
+            throw new IOException("Resolver configuration changed while reading");
+        }
+        return Set.copyOf(servers);
     }
 
     public synchronized void setDnServers(Set<IPAddress> servers) {

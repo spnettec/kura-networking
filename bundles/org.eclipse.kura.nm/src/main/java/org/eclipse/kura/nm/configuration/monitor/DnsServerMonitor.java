@@ -12,6 +12,8 @@
  *******************************************************************************/
 package org.eclipse.kura.nm.configuration.monitor;
 
+import java.io.IOException;
+import java.net.UnknownHostException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -24,13 +26,13 @@ import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.net.AbstractNetInterface;
 import org.eclipse.kura.core.net.NetworkConfiguration;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
 import org.eclipse.kura.linux.net.dns.LinuxDns;
+import org.eclipse.kura.linux.net.dns.LinuxDnsServer;
 import org.eclipse.kura.linux.net.util.LinuxNetworkUtil;
 import org.eclipse.kura.net.IP4Address;
 import org.eclipse.kura.net.IP6Address;
 import org.eclipse.kura.net.IPAddress;
-import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
-import org.eclipse.kura.linux.net.dns.LinuxDnsServer;
 import org.eclipse.kura.net.NetConfig;
 import org.eclipse.kura.net.NetInterfaceAddressConfig;
 import org.eclipse.kura.net.NetInterfaceConfig;
@@ -41,6 +43,7 @@ import org.eclipse.kura.net.dhcp.DhcpServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfigIP4;
 import org.eclipse.kura.net.dns.DnsServerService;
+import org.eclipse.kura.nm.NetworkOwnership;
 import org.eclipse.kura.nm.NetworkProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,9 +56,6 @@ public class DnsServerMonitor {
     private static final long THREAD_TERMINATION_TOUT = 60; // in seconds
     private Future<?> monitorTask;
     private ScheduledExecutorService executor;
-
-    private boolean enabled;
-    private NetworkConfiguration networkConfiguration;
 
     private final LinuxDns dnsUtil = LinuxDns.getInstance();
 
@@ -115,35 +115,38 @@ public class DnsServerMonitor {
         this.networkProperties = null;
     }
 
-    private void monitorDnsServerStatus() {org.eclipse.kura.nm.NetworkOwnership.runLegacy(this::monitorDnsServerStatusLegacy);}
-    private void monitorDnsServerStatusLegacy() {
-
-        logger.debug("DnsMonitor task start");
-
-        try {
-            this.networkConfiguration = new NetworkConfiguration(this.networkProperties.getProperties());
-        } catch (Exception e) {
-            logger.error("Could not get initial network configuration", e);
-        }
-
-        this.enabled = false;
-
-        Set<IPAddress> systemDnsServers = this.dnsUtil.getDnServers();
-
-        Set<IP4Address> forwarders = getForwarders(systemDnsServers);
-        Set<NetworkPair<IP4Address>> allowedNetworks = getAllowedNetworks();
-
-        manageDnsProxies(forwarders, allowedNetworks);
-        logger.debug("DnsMonitor task stop");
-
+    private void monitorDnsServerStatus() {
+        NetworkOwnership.runLegacy(this::monitorDnsServerStatusLegacy);
     }
 
-    private Set<NetworkPair<IP4Address>> getAllowedNetworks() {
+    private void monitorDnsServerStatusLegacy() {
+        if (this.networkProperties == null) {
+            return;
+        }
+        Set<NetworkPair<IP4Address>> allowedNetworks;
+        try {
+            allowedNetworks = getAllowedNetworks(new NetworkConfiguration(this.networkProperties.getProperties()));
+        } catch (UnknownHostException | KuraException | IllegalArgumentException e) {
+            logger.warn("Could not observe network configuration for the DNS proxy", e);
+            return;
+        }
+
+        Set<IP4Address> forwarders;
+        try {
+            forwarders = allowedNetworks.isEmpty() ? Set.of() : getForwarders(this.dnsUtil.readDnsServers());
+        } catch (IOException e) {
+            logger.warn("Could not observe the effective DNS configuration", e);
+            return;
+        }
+        manageDnsProxies(forwarders, allowedNetworks);
+    }
+
+    private Set<NetworkPair<IP4Address>> getAllowedNetworks(NetworkConfiguration networkConfiguration) {
 
         Set<NetworkPair<IP4Address>> allowedNetworks = new HashSet<>();
 
-        if (this.networkConfiguration != null && this.networkConfiguration.getNetInterfaceConfigs() != null) {
-            List<NetInterfaceConfig<? extends NetInterfaceAddressConfig>> netInterfaceConfigs = this.networkConfiguration
+        if (networkConfiguration.getNetInterfaceConfigs() != null) {
+            List<NetInterfaceConfig<? extends NetInterfaceAddressConfig>> netInterfaceConfigs = networkConfiguration
                     .getNetInterfaceConfigs();
 
             for (NetInterfaceConfig<? extends NetInterfaceAddressConfig> netInterfaceConfig : netInterfaceConfigs) {
@@ -176,15 +179,8 @@ public class DnsServerMonitor {
             short prefix = dhcpServerConfig.getPrefix();
 
             logger.debug("Found an allowed network: {}/{}", routerAddress, prefix);
-            this.enabled = true;
-
-            // this is an 'allowed network'
-            allowedNetworks.add(toNetworkPair(routerAddress, prefix));
+            allowedNetworks.add(LinuxDnsServer.canonicalNetwork(new NetworkPair<>((IP4Address) routerAddress, prefix)));
         }
-    }
-
-    private NetworkPair<IP4Address> toNetworkPair(IPAddress routerAddress, short prefix) {
-        return new NetworkPair<>((IP4Address) routerAddress, prefix);
     }
 
     private boolean isSupportedInterfaceType(
@@ -205,16 +201,17 @@ public class DnsServerMonitor {
     }
 
     private Set<IP4Address> getForwarders(Set<IPAddress> dnsServers) {
+        // BIND listens locally. Forwarding to a loopback resolver can loop, and
+        // selecting other entries in its place can bypass split DNS.
+        if (dnsServers.stream().anyMatch(IPAddress::isLoopbackAddress)) {
+            logger.debug("The effective resolver uses a local DNS stub; disabling the IPv4 DNS proxy");
+            return Set.of();
+        }
         Set<IP4Address> forwarders = new HashSet<>();
 
-        if (dnsServers != null && !dnsServers.isEmpty()) {
-            for (IPAddress dnsServerTmp : dnsServers) {
-                if (dnsServerTmp instanceof IP4Address) {
-                    logger.debug("Found DNS Server: {}", dnsServerTmp.getHostAddress());
-                    forwarders.add((IP4Address) dnsServerTmp);
-                } else {
-                    logger.debug("Skipping DNS Server: {} IPv6 addresses not supported", dnsServerTmp.getHostAddress());
-                }
+        for (IPAddress dnsServer : dnsServers) {
+            if (dnsServer instanceof IP4Address ipv4) {
+                forwarders.add(ipv4);
             }
         }
 
@@ -245,9 +242,11 @@ public class DnsServerMonitor {
 
     protected void reconfigureDNSProxy(DnsServerConfigIP4 dnsServerConfigIP4) {
         try {
+            boolean enabled = !dnsServerConfigIP4.getForwarders().isEmpty()
+                    && !dnsServerConfigIP4.getAllowedNetworks().isEmpty();
 
             if (this.dnsServerService instanceof DnsServerConfigurationApplier applier) {
-                applier.applyConfiguration(dnsServerConfigIP4, this.enabled);
+                applier.applyConfiguration(dnsServerConfigIP4, enabled);
                 return;
             }
             logger.debug("Disabling DNS proxy");
@@ -256,7 +255,7 @@ public class DnsServerMonitor {
             logger.debug("Writing config");
             this.dnsServerService.setConfig(dnsServerConfigIP4);
 
-            if (this.enabled) {
+            if (enabled) {
                 sleep(500);
                 logger.debug("Starting DNS proxy");
                 this.dnsServerService.start();

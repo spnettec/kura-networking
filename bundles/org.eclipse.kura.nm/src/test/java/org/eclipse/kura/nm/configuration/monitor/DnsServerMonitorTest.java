@@ -19,8 +19,11 @@ import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
+import java.io.IOException;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.HashMap;
@@ -32,9 +35,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.testutil.TestUtil;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
 import org.eclipse.kura.linux.net.dns.LinuxDns;
 import org.eclipse.kura.net.IP4Address;
+import org.eclipse.kura.net.IPAddress;
 import org.eclipse.kura.net.NetConfig;
+import org.eclipse.kura.net.NetworkPair;
 import org.eclipse.kura.net.dhcp.DhcpServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfigIP4;
 import org.eclipse.kura.net.dns.DnsServerService;
@@ -51,14 +57,15 @@ import org.mockito.Mockito;
 public class DnsServerMonitorTest {
     private ScheduledTasks scheduledTasks;
     private MockedStatic<LinuxDns> dnsFactory;
+    private LinuxDns dns;
 
     @BeforeEach
-    void schedulerSetup() {
+    void schedulerSetup() throws IOException {
         this.scheduledTasks = new ScheduledTasks();
         this.dnsFactory = Mockito.mockStatic(LinuxDns.class);
-        LinuxDns dns = mock(LinuxDns.class);
-        when(dns.getDnServers()).thenReturn(Set.of());
-        this.dnsFactory.when(LinuxDns::getInstance).thenReturn(dns);
+        this.dns = mock(LinuxDns.class);
+        when(this.dns.readDnsServers()).thenReturn(Set.of(IPAddress.parseHostAddress("192.0.2.10")));
+        this.dnsFactory.when(LinuxDns::getInstance).thenReturn(this.dns);
     }
 
     @AfterEach
@@ -112,6 +119,59 @@ public class DnsServerMonitorTest {
         whenDnsServerMonitorIsStarted();
 
         thenDnsServerIsNotStarted();
+        verifyNoInteractions(this.dns);
+    }
+
+    @Test
+    void failedResolverReadPreservesAppliedConfiguration() throws IOException {
+        givenNetworkProperties();
+        givenDnsServerMonitor();
+        when(this.dns.readDnsServers()).thenThrow(new IOException("Resolver was replaced"));
+
+        whenDnsServerMonitorIsStarted();
+
+        verifyNoInteractions(this.dnsServerServiceMock);
+    }
+
+    @Test
+    void effectiveResolversSwitchWithdrawAndReturnThroughTypedApplier() throws IOException, KuraException {
+        givenNetworkProperties();
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        DnsServerConfigurationApplier applier = (DnsServerConfigurationApplier) service;
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+
+        var lan = new NetworkPair<>((IP4Address) IPAddress.parseHostAddress("172.16.1.0"), (short) 24);
+        IP4Address first = (IP4Address) IPAddress.parseHostAddress("192.0.2.10");
+        IP4Address second = (IP4Address) IPAddress.parseHostAddress("192.0.2.20");
+        var initial = new DnsServerConfigIP4(Set.of(first), Set.of(lan));
+        var switched = new DnsServerConfigIP4(Set.of(second), Set.of(lan));
+        var disabled = new DnsServerConfigIP4(Set.of(), Set.of(lan));
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).applyConfiguration(initial, true);
+        when(service.getConfig()).thenReturn(initial);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyConfiguration(initial, true);
+
+        when(this.dns.readDnsServers()).thenReturn(Set.of(second));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyConfiguration(switched, true);
+        when(service.getConfig()).thenReturn(switched);
+
+        when(this.dns.readDnsServers()).thenReturn(Set.of(second, IPAddress.parseHostAddress("127.0.0.53")));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyConfiguration(disabled, false);
+        when(service.getConfig()).thenReturn(disabled);
+
+        when(this.dns.readDnsServers()).thenReturn(Set.of(IPAddress.parseHostAddress("2001:db8::53")));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyConfiguration(disabled, false);
+
+        when(this.dns.readDnsServers()).thenReturn(Set.of(second));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier, Mockito.times(2)).applyConfiguration(switched, true);
     }
 
     @Test
