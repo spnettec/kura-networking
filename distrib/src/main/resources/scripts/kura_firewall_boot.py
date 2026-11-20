@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager
 import errno
 import fcntl
+from functools import partial
 from hashlib import file_digest, sha256
 import json
 import os
@@ -23,6 +24,9 @@ FAMILIES = ('iptables', 'ip6tables')
 STATE = Path('/var/lib/kura-legacy-firewall/boot-restore')
 DPKG_LOCK = Path('/var/lib/dpkg/lock')
 LAUNCHER = '/opt/eclipse/kura/bin/firewall'
+EXTENSION = Path('/etc/init.d/firewall_cust')
+FORWARDING = (Path('/proc/sys/net/ipv4/ip_forward'), Path('/proc/sys/net/ipv6/conf/all/forwarding'))
+STANDARD = 'standard-configuration'
 ENVIRONMENT = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
 SAFE_OPEN = os.O_CLOEXEC | os.O_NOFOLLOW
 
@@ -199,10 +203,46 @@ def kernel_digest(program):
     return sha256(b'\n'.join(lines)).hexdigest()
 
 
-def restore_and_record(directory, binding, operations):
+def restore_family(binary, raw, directory):
+    subprocess.run([binary], input=raw, env=ENVIRONMENT, stdout=sys.stderr, check=True, timeout=30,
+                   pass_fds=(directory,))
+
+
+def named_tool_binding(name):
+    executable = shutil.which(name, path=ENVIRONMENT['PATH'])
+    if executable is None:
+        raise ValueError(f'Missing {name} for standard firewall configuration')
+    return [executable, tool_binding(executable)]
+
+
+def standard_binding():
+    return {
+        'launcher': tool_binding(LAUNCHER),
+        'shell': tool_binding('/bin/bash'),
+        'extension': tool_binding(EXTENSION) if EXTENSION.is_file() else None,
+        'commands': [named_tool_binding(name) for name in FAMILIES],
+        'readbacks': [named_tool_binding(name + '-save') for name in FAMILIES],
+    }
+
+
+def configure_standard(binding, forwarding, directory):
+    if binding != standard_binding():
+        raise ValueError('Standard firewall configuration inputs changed')
+    env = dict(os.environ, **ENVIRONMENT)
+    subprocess.run(['/bin/bash', LAUNCHER, '--configure', *forwarding], check=True, env=env,
+                   pass_fds=(directory,))
+
+
+def standard_digest(binding):
+    state = [kernel_digest(program[0]) for program in binding['readbacks']]
+    state.extend(path.read_text().strip() for path in FORWARDING)
+    return sha256(json.dumps(state).encode('ascii')).hexdigest()
+
+
+def restore_and_record(directory, binding, steps):
     pending = saved_record('pending.json', directory)
     if pending is None:
-        if not operations:
+        if not steps:
             return
         pending = dict(schema=1, operationId=str(uuid.uuid4()), binding=binding, completed={}, issued=None)
         publish(directory, pending)
@@ -213,23 +253,26 @@ def restore_and_record(directory, binding, operations):
     if not isinstance(original, str) or str(uuid.UUID(original)) != original:
         raise ValueError('Invalid firewall boot operation ID')
     completed = pending['completed']
-    if (not isinstance(completed, dict) or set(completed) != {item[0] for item in operations[:len(completed)]}
+    if (not isinstance(completed, dict) or set(completed) != {item[0] for item in steps[:len(completed)]}
             or not all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
                        for value in completed.values())):
         raise ValueError('Invalid completed firewall restore prefix')
     if pending['issued'] is not None:
-        raise ValueError(f'Firewall restore {original} has an unresolved issued family; preserve its original record')
-    for name, binary, saver, raw in operations:
+        raise ValueError(f'Firewall restore {original} has an unresolved issued step; preserve its original record')
+    # Standard configuration can change both earlier observations. Its final
+    # readback supersedes them once it has a durable receipt.
+    checks_and_steps = steps[-1:] if STANDARD in completed else steps
+    for name, apply, readback in checks_and_steps:
         if name in completed:
-            if kernel_digest(saver) != completed[name]:
+            if readback() != completed[name]:
                 raise ValueError(f'Live {name} rules changed since firewall restore {original} completed this family')
             continue
         if agent_owns_firewall():
             raise ValueError(f'Firewall ownership changed before restoring {name}')
         pending['issued'] = name
         publish(directory, pending)
-        subprocess.run([binary], input=raw, env=ENVIRONMENT, stdout=sys.stderr, check=True, timeout=30)
-        completed[name] = kernel_digest(saver)
+        apply(directory)
+        completed[name] = readback()
         pending['issued'] = None
         publish(directory, pending)
     receipt = original + '.json'
@@ -264,27 +307,30 @@ def restore(profile):
     for _, binary, _, raw in operations:
         subprocess.run([binary, '--test'], input=raw, env=ENVIRONMENT, stdout=sys.stderr, check=True, timeout=30)
     original = tuple((None, item[1]) if item is not None else None for item in captured)
-    with boot_state(bool(operations)) as directory:
+    forwarding = tuple('1' if item and b'-A forward-kura' in item[0] else '0' for item in captured)
+    with boot_state(bool(operations) or profile == 'networking') as directory:
         if snapshots(metadata_only=True) != original:
             raise ValueError('Site firewall inputs changed during boot preflight')
         if agent_owns_firewall():
             return 'owned'
         if directory is not None:
-            restore_and_record(directory, plan_binding(directory, profile, captured, operations), operations)
-    # The standard launcher uses the same observed bytes for its forwarding choice.
-    return ' '.join('1' if item and b'-A forward-kura' in item[0] else '0' for item in captured)
+            binding = plan_binding(directory, profile, captured, operations)
+            steps = [(name, partial(restore_family, binary, raw), partial(kernel_digest, saver))
+                     for name, binary, saver, raw in operations]
+            if profile == 'networking':
+                standard = standard_binding()
+                binding['standard'] = standard
+                steps.append((STANDARD, partial(configure_standard, standard, forwarding),
+                              partial(standard_digest, standard)))
+            restore_and_record(directory, binding, steps)
+    return ' '.join(forwarding)
 
 
 if __name__ == '__main__':
     try:
-        if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ('networking', 'firewall-only', 'launch-networking'):
+        if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ('networking', 'firewall-only'):
             raise ValueError('Invalid site firewall boot entrypoint')
         with dpkg_idle():
-            if sys.argv[1] == 'launch-networking':
-                # Keep the database lock through the standard launcher's chain
-                # setup, forwarding and site extension, including after restore.
-                env = dict(os.environ, _KURA_FIREWALL_LOCK_HELD='1')
-                sys.exit(subprocess.call(['/bin/bash', LAUNCHER], env=env))
             print(restore(sys.argv[1]))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'Cannot restore site firewall rules: {error}', file=sys.stderr)

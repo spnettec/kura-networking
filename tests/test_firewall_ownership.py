@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -61,15 +62,26 @@ class FirewallBootPreflight(unittest.TestCase):
         self.addCleanup(os.close, self.directory)
         self.enterContext(patch.object(firewall_boot, "STATE", temporary))
         self.enterContext(patch.object(firewall_boot, "boot_state", side_effect=lambda _: nullcontext(self.directory)))
+        # These fixtures need neither a system Root nor its file ownership.
+        def read_test_record(name, directory):
+            self.assertEqual(self.directory, directory)
+            path = temporary / name
+            return json.loads(path.read_bytes()) if path.exists() else None
+
+        self.enterContext(patch.object(firewall_boot, "saved_record", side_effect=read_test_record))
         self.enterContext(patch.object(firewall_boot, "plan_binding", return_value=self.binding))
+        self.standard = {"readbacks": [["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-save"]]}
+        self.enterContext(patch.object(firewall_boot, "standard_binding", return_value=self.standard))
+        self.enterContext(patch.object(firewall_boot, "FORWARDING", ()))
 
     def test_both_tests_complete_before_restoring_the_same_observed_inputs(self):
         self.assertEqual("1 0", firewall_boot.restore("networking"))
         args = [call.args[0] for call in self.commands.call_args_list]
         self.assertEqual([["/usr/sbin/iptables-restore", "--test"],
                           ["/usr/sbin/ip6tables-restore", "--test"], ["/usr/sbin/iptables-restore"],
-                          ["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-restore"],
-                          ["/usr/sbin/ip6tables-save"]], args)
+                          ["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-restore"], ["/usr/sbin/ip6tables-save"],
+                          ["/bin/bash", firewall_boot.LAUNCHER, "--configure", "1", "0"],
+                          ["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-save"]], args)
         self.assertEqual([self.input[0][0], self.input[1][0]] * 2,
                          [call.kwargs["input"] for call in self.commands.call_args_list if "input" in call.kwargs])
 
@@ -102,10 +114,47 @@ class FirewallBootPreflight(unittest.TestCase):
         original = "fab85c4e-95e3-469f-8044-eced1099a79e"
         existing = dict(schema=1, operationId=original, binding=self.binding, issued="iptables", completed={})
         with patch.object(firewall_boot, "saved_record", return_value=existing):
-            with self.assertRaisesRegex(ValueError, "unresolved issued family"):
+            with self.assertRaisesRegex(ValueError, "unresolved issued step"):
                 firewall_boot.restore("firewall-only")
         self.assertEqual(2, self.commands.call_count)
         self.assertTrue(all(call.args[0][-1] == "--test" for call in self.commands.call_args_list))
+
+    def test_standard_setup_starts_with_pending_site_receipts_and_keeps_an_unresolved_result(self):
+        failure = subprocess.CalledProcessError(1, ["firewall", "--configure"])
+
+        def interrupt(args, **kwargs):
+            if "--configure" in args:
+                record = firewall_boot.saved_record("pending.json", self.directory)
+                self.assertEqual(firewall_boot.STANDARD, record["issued"])
+                self.assertEqual({"iptables", "ip6tables"}, set(record["completed"]))
+                self.assertEqual((self.directory,), kwargs["pass_fds"])
+                raise failure
+            return subprocess.CompletedProcess(args, 0, stdout=b"")
+
+        self.commands.side_effect = interrupt
+        with self.assertRaises(subprocess.CalledProcessError):
+            firewall_boot.restore("networking")
+        original = (firewall_boot.STATE / "pending.json").read_bytes()
+        self.observe.side_effect = [self.input, self.metadata]
+        self.commands.reset_mock()
+        with self.assertRaisesRegex(ValueError, "unresolved issued step"):
+            firewall_boot.restore("networking")
+        self.assertEqual(2, self.commands.call_count)
+        self.assertEqual(original, (firewall_boot.STATE / "pending.json").read_bytes())
+
+    def test_standard_durable_final_readback_supersedes_the_initial_site_rule_readbacks(self):
+        original = "fab85c4e-95e3-469f-8044-eced1099a79e"
+        empty = hashlib.sha256(b"").hexdigest()
+        final = hashlib.sha256(f'["{empty}", "{empty}"]'.encode()).hexdigest()
+        self.binding["standard"] = self.standard
+        existing = dict(schema=1, operationId=original, binding=self.binding, issued=None,
+                        completed={"iptables": "a" * 64, "ip6tables": "b" * 64, firewall_boot.STANDARD: final})
+        firewall_boot.publish(self.directory, existing)
+        self.assertEqual("1 0", firewall_boot.restore("networking"))
+        args = [call.args[0] for call in self.commands.call_args_list]
+        self.assertEqual([["/usr/sbin/iptables-restore", "--test"], ["/usr/sbin/ip6tables-restore", "--test"],
+                          ["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-save"]], args)
+        self.assertTrue((firewall_boot.STATE / (original + ".json")).exists())
 
 
 class FirewallOwnershipContract(unittest.TestCase):
