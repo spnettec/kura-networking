@@ -16,7 +16,7 @@ update_sibling_registry check networking "$BASE_DIR" "$KURA_SYMLINK"
 # administrator's NM profiles, Netplan/cloud-init renderer, services, DNS,
 # firewall and snapshots. A code upgrade cannot infer a legacy handover.
 python3 -I "$CODE_DIR/kura_firewall_state.py"
-python3 -I "$CODE_DIR/kura_network_unit.py" install
+python3 -I "$CODE_DIR/kura_network_unit.py" "$STATUS"
 systemctl daemon-reload
 bash "$CODE_DIR/kura_network_options.sh" "$STATUS"
 update_sibling_registry install networking "$BASE_DIR" "$KURA_SYMLINK"
