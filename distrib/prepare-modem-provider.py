@@ -28,14 +28,15 @@ def write_cohort(jar, output, bundle, protocol, implementation, client, *, polic
     output.write_text(json.dumps(proof, sort_keys=True) + '\n')
 
 
-def embed_preinst(control, *, require_location, require_dhcp):
+def embed_preinst(control, *, require_location, require_dhcp, require_bind):
     token = 'raise RuntimeError("Kura modem broker admission was not embedded")'
     preinst = control.read_text()
     if preinst.count(token) != 1:
         raise ValueError('Expected exactly one Networking admission script placeholder')
     helper = Path(__file__).with_name('verify-modem-broker.py').read_text()
     source = helper.rstrip()
-    for flag, enabled in (('REQUIRE_LOCATION', require_location), ('REQUIRE_DHCP', require_dhcp)):
+    for flag, enabled in (('REQUIRE_LOCATION', require_location), ('REQUIRE_DHCP', require_dhcp),
+                          ('REQUIRE_BIND', require_bind)):
         gate = f'{flag} = True'
         if source.count(gate) != 1:
             raise ValueError(f'Expected exactly one Networking admission gate for {flag}')
@@ -94,6 +95,11 @@ if __name__ == '__main__':
                  'org/eclipse/kura/linux/net/modem/UsbModemDriver.class',
                  b'/opt/eclipse/kura/bin/kura_modem_driver.py')
     if args.bind_jar:
+        path = 'org/eclipse/kura/internal/linux/systemd/net/dns/'
+        with ZipFile(args.bind_jar) as archive:
+            if (b'paired-outcome:scoped:' not in archive.read(path + 'LinuxDnsServerSystemD.class')
+                    or path + 'BindRequest.class' not in archive.namelist()):
+                raise ValueError('BIND provider lacks the original request recovery protocol')
         write_cohort(args.bind_jar, args.bind_proof, 'org.eclipse.kura.linux.systemd.provider', 'Bind',
                      'org/eclipse/kura/internal/linux/systemd/net/dns/LinuxDnsServerSystemD.class',
                      b'/opt/eclipse/kura/bin/kura_bind_service.py')
@@ -147,5 +153,5 @@ if __name__ == '__main__':
         write_cohort(args.dhcp_nm_jar, args.modem_location_proof, 'org.eclipse.kura.nm', 'Modem-Location',
                      route + 'ModemResetClient.class', b'ready-gps')
     embed_preinst(args.preinst, require_location=args.modem_location_proof is not None,
-                  require_dhcp=args.dhcp_proof is not None)
+                  require_dhcp=args.dhcp_proof is not None, require_bind=args.bind_jar is not None)
     embed_firewall_maintenance(args.preinst.parent)

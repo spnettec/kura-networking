@@ -13,6 +13,7 @@ ACTOR = Path('/usr/libexec/kura-modem-driver')
 LOCATION_ACTOR = Path('/usr/libexec/kura-modem-reset')
 REQUIRE_LOCATION = True
 REQUIRE_DHCP = True
+REQUIRE_BIND = True
 UNITS = Path('/usr/lib/systemd/system')
 ENVIRONMENT = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'}
 
@@ -55,6 +56,10 @@ def check():
         script = check_actor(Path('/usr/libexec/kura-dhcp-service'), 'kura-dhcp-service', 'kura_dhcp_service.py')
         if b"'paired-outcome'" not in script:
             raise ValueError('Core cannot verify the persisted DHCP configuration')
+    if REQUIRE_BIND:
+        script = check_actor(Path('/usr/libexec/kura-bind-service'), 'kura-bind-service', 'kura_bind_service.py')
+        if b"'paired-outcome'" not in script:
+            raise ValueError('Core cannot verify the persisted BIND request')
 
 
 def check_actor(directory, unit_name, script_name):
