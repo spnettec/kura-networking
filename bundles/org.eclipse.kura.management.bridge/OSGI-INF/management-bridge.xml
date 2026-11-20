@@ -8,4 +8,5 @@
   <reference name="RecoveryCompletionService" interface="org.eclipse.kura.configuration.RecoveryCompletionService" cardinality="0..1" policy="dynamic" bind="setRecoveryCompletionService" unbind="unsetRecoveryCompletionService"/>
   <reference name="NetworkWriterStateService" interface="org.eclipse.kura.net.transaction.NetworkWriterStateService" cardinality="0..1" policy="dynamic" bind="setNetworkWriterStateService" unbind="unsetNetworkWriterStateService"/>
   <reference name="CryptoService" interface="org.eclipse.kura.crypto.CryptoService" cardinality="0..1" policy="dynamic" bind="setCryptoService" unbind="unsetCryptoService"/>
+  <reference name="SystemService" interface="org.eclipse.kura.system.SystemService" cardinality="0..1" policy="static" policy-option="greedy" bind="setSystemService"/>
 </scr:component>

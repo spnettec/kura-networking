@@ -37,6 +37,7 @@ final class ConfigurationPatch {
         if (tracked && !commandId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
             throw invalid();
         }
+        if (tracked && outcomes == null) { throw new Rejected(Reason.UNSUPPORTED); }
         String pid = text(params.get("pid"));
         String revision = text(params.get("expectedRevision"));
         if (pid.isBlank() || pid.getBytes(StandardCharsets.UTF_8).length > 512
@@ -75,7 +76,7 @@ final class ConfigurationPatch {
         // Recheck after metadata conversion and queueing; no expired request may begin a write.
         if (deadline.getAsLong() <= System.currentTimeMillis()) { throw new Expired(); }
         service.updateRevision(pid, revision, patch);
-        if (tracked && outcomes != null) { outcomes.record(commandId, pid, revision, properties); }
+        if (tracked) { outcomes.record(commandId, pid, revision, properties); }
         JsonObject result = new JsonObject();
         result.addProperty("pid", pid); result.addProperty("submitted", true);
         result.addProperty("previousRevision", revision);

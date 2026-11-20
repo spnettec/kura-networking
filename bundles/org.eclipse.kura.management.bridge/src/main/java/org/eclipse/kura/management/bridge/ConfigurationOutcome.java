@@ -6,11 +6,13 @@ package org.eclipse.kura.management.bridge;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -22,6 +24,7 @@ import java.util.Set;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.eclipse.kura.system.SystemService;
 
 /** Durable submission record. It never stores property values or reads live configuration. */
 final class ConfigurationOutcome {
@@ -31,12 +34,13 @@ final class ConfigurationOutcome {
 
     ConfigurationOutcome(Path directory) { this.directory = directory; }
 
-    static ConfigurationOutcome configured() {
+    static ConfigurationOutcome configured(SystemService system) {
         String explicit = System.getProperty("kura.management.configuration.outcome.dir", "").trim();
         if (explicit.isEmpty()) {
             String data = System.getProperty("kura.data", "").trim();
-            if (data.isEmpty()) { return null; }
-            explicit = data + "/management-outcomes";
+            if (data.isEmpty() && system != null) { data = system.getKuraDataDirectory(); }
+            if (data == null || data.isBlank()) { return null; }
+            return new ConfigurationOutcome(Path.of(data).resolve("management-outcomes"));
         }
         return new ConfigurationOutcome(Path.of(explicit));
     }
@@ -47,8 +51,8 @@ final class ConfigurationOutcome {
 
     JsonObject read(String commandId) throws IOException {
         Path target = file(commandId);
-        if (!Files.isRegularFile(target)) { return null; }
-        byte[] bytes = Files.readAllBytes(target);
+        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) { return null; }
+        byte[] bytes = readRecord(target);
         JsonObject record = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
         if (!SOURCE.equals(record.get("source").getAsString()) || !commandId.equals(record.get("commandId").getAsString())
                 || record.get("operation").getAsInt() != 12 || !record.get("submitted").getAsBoolean()
@@ -112,9 +116,11 @@ final class ConfigurationOutcome {
     }
 
     private void write(Path target, JsonObject record) throws IOException {
-        if (Files.exists(directory) && Files.isSymbolicLink(directory)) { throw new IOException("outcome directory is a symlink"); }
+        boolean newDirectory = !Files.exists(directory, LinkOption.NOFOLLOW_LINKS);
         Files.createDirectories(directory);
-        if (Files.isSymbolicLink(directory)) { throw new IOException("outcome directory is a symlink"); }
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("outcome directory is unsafe");
+        }
         try {
             Files.setPosixFilePermissions(directory, Set.of(PosixFilePermission.OWNER_READ,
                     PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE));
@@ -122,13 +128,6 @@ final class ConfigurationOutcome {
             // Non-POSIX test filesystems still keep records outside the CM snapshot.
         }
         byte[] body = (record.toString() + "\n").getBytes(StandardCharsets.UTF_8);
-        if (Files.isSymbolicLink(target)) { throw new IOException("configuration outcome is a symlink"); }
-        if (Files.isRegularFile(target)) {
-            if (!Files.readString(target).equals(new String(body, StandardCharsets.UTF_8))) {
-                throw new IOException("configuration outcome already recorded");
-            }
-            return;
-        }
         Path temporary;
         try {
             temporary = Files.createTempFile(directory, ".outcome-", ".tmp",
@@ -139,13 +138,36 @@ final class ConfigurationOutcome {
         }
         try {
             Files.write(temporary, body);
+            try (var file = FileChannel.open(temporary, StandardOpenOption.WRITE)) { file.force(true); }
             try {
-                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temporary, target);
+                Files.createLink(target, temporary);
+            } catch (FileAlreadyExistsException e) {
+                if (!java.util.Arrays.equals(readRecord(target), body)) {
+                    throw new IOException("configuration outcome already recorded");
+                }
             }
         } finally {
             Files.deleteIfExists(temporary);
+        }
+        syncDirectory(directory);
+        if (newDirectory && directory.toAbsolutePath().getParent() != null) {
+            syncDirectory(directory.toAbsolutePath().getParent());
+        }
+    }
+
+    private static void syncDirectory(Path path) throws IOException {
+        try (var handle = FileChannel.open(path, StandardOpenOption.READ)) { handle.force(true); }
+    }
+
+    private byte[] readRecord(Path target) throws IOException {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("configuration outcome is unsafe");
+        }
+        try (var input = Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] record = input.readNBytes(4097);
+            if (record.length > 4096) { throw new IOException("configuration outcome is oversized"); }
+            return record;
         }
     }
 

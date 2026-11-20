@@ -10,8 +10,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Set;
@@ -103,5 +105,35 @@ class ConfigurationOutcomeTest {
         request.add("params", params);
         assertEquals("CONFLICT", bridge.handle(request).get("error").getAsString());
         assertEquals(0, Files.list(dir).count());
+    }
+
+    @Test
+    void trackedUpdateWithNoReceiptStoreIsRejectedBeforeCoreIsCalled() {
+        var revisions = mock(ConfigurationRevisionService.class);
+        JsonObject params = new JsonObject();
+        params.addProperty("pid", "fixture.pid");
+        params.addProperty("expectedRevision", REVISION);
+        params.addProperty("expiresAtUnixMs", System.currentTimeMillis() + 30_000);
+        params.addProperty("commandId", ID);
+        params.add("properties", JsonParser.parseString("{\"count\":\"1\"}"));
+        var denied = assertThrows(ConfigurationRevisionService.Rejected.class,
+                () -> ConfigurationPatch.apply(revisions, params, null));
+        assertEquals(ConfigurationRevisionService.Reason.UNSUPPORTED, denied.getReason());
+        verifyNoInteractions(revisions);
+    }
+
+    @Test
+    void originalReceiptIsCreateOnlyAndLookupRefusesAliases(@TempDir Path dir) throws Exception {
+        var store = new ConfigurationOutcome(dir);
+        var first = JsonParser.parseString("{\"enabled\":true}").getAsJsonObject();
+        var changed = JsonParser.parseString("{\"enabled\":false}").getAsJsonObject();
+        store.record(ID, "fixture.pid", REVISION, first);
+        var original = store.read(ID);
+        assertThrows(IOException.class, () -> store.record(ID, "fixture.pid", REVISION, changed));
+        assertEquals(original, store.read(ID));
+        Path file = dir.resolve(ID + ".json");
+        Path other = Files.move(file, dir.resolve("elsewhere.json"));
+        Files.createSymbolicLink(file, other);
+        assertThrows(IOException.class, () -> store.read(ID));
     }
 }

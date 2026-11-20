@@ -25,6 +25,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.eclipse.kura.configuration.ConfigurationService;
+import org.eclipse.kura.system.SystemService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -51,6 +52,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     private final boolean ordinaryVerification = configuredOrdinaryVerification();
     private OrdinaryStartupCommand ordinaryProbe;
     private volatile ConfigurationOutcome outcomes;
+    private SystemService system;
     private final Semaphore outgoing = new Semaphore(4);
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
 
@@ -149,8 +151,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         if (this.revisions == value) { this.revisions = null; }
     }
     void setOutcomeStore(ConfigurationOutcome value) { this.outcomes = value; }
+    public void setSystemService(SystemService value) { this.system = value; }
     public void activate() {
-        if (this.outcomes == null) { this.outcomes = ConfigurationOutcome.configured(); }
+        if (this.outcomes == null) { this.outcomes = ConfigurationOutcome.configured(this.system); }
         this.running = true;
         this.calls = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(4), runnable -> {
             Thread thread = new Thread(runnable, "management-bridge-call"); thread.setDaemon(true); return thread;
@@ -278,7 +281,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 if (this.recoveryVerification) { methods.add("kura.recovery.verify"); }
                 if (this.recoveryCompletion) { methods.add("kura.recovery.complete"); }
                 if (this.ordinaryVerification) { methods.add("kura.ordinary.verify"); methods.add("kura.network.startup.profile"); }
-                if (!this.updatePids.isEmpty()) { methods.add("kura.configuration.update"); }
+                if (!this.updatePids.isEmpty() && this.outcomes != null) { methods.add("kura.configuration.update"); }
                 if (this.snapshots) { methods.add("kura.snapshot.save"); methods.add("kura.snapshot.rollback"); }
                 JsonObject params = new JsonObject(); params.add("methods", methods); registration.add("params", params);
                 FrameCodec.write(current, registration);
