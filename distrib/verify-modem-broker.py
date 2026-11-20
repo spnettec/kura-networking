@@ -46,6 +46,8 @@ def check():
     check_actor(ACTOR, 'driver', 'kura_modem_driver.py')
     if REQUIRE_LOCATION:
         script = check_actor(LOCATION_ACTOR, 'reset', 'kura_modem_reset.py')
+        if b"'paired-outcome'" not in script:
+            raise ValueError('Core cannot verify the original persisted modem request')
         if b"'ready-gps'" not in script:
             raise ValueError('Core does not implement the paired modem location protocol')
 

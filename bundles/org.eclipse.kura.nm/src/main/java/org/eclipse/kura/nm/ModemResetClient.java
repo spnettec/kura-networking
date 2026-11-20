@@ -72,7 +72,9 @@ final class ModemResetClient {
             if (!scope.hasProof() || !scope.proof().equals(original.scope())) {
                 throw unknown(original);
             }
-            acknowledge(store, original, execute("outcome:" + original.scope(), original.id()));
+            String query = String.join(":", "paired-outcome", original.action(), original.scope(), original.device(),
+                    original.deviceId());
+            acknowledge(store, original, execute(query, original.id()));
             if (action.equals(original.action()) && deviceId.equals(original.deviceId())) {
                 return;
             }
