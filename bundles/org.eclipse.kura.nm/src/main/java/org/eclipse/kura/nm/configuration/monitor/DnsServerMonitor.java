@@ -161,6 +161,12 @@ public class DnsServerMonitor {
         this.previousDnsServer = dnsServer;
 
         try {
+            if (dnsServer instanceof DnsServerConfigurationApplier applier && applier.hasUnresolvedWrite()) {
+                applier.confirmPendingDelivery();
+                if (applier.hasUnresolvedWrite()) {
+                    return;
+                }
+            }
             NetworkConfiguration networkConfiguration = new NetworkConfiguration(this.networkProperties.getProperties());
             Set<NetworkPair<IP4Address>> allowedNetworks = getAllowedNetworks(networkConfiguration);
             if (dnsServer instanceof DnsServerConfigurationApplier applier

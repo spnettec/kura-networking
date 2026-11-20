@@ -62,7 +62,12 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
     private final boolean useBindBroker;
     private final boolean useConfigurationBroker;
     private final boolean useOutcomeProtocol;
-    private UUID unresolvedBindRequest;
+    private record BindRequest(UUID id, String scope, String action, DnsServerConfigIP4 ipv4,
+            DualStackDnsConfiguration dualStack) {
+    }
+
+    private BindRequest unresolvedBindRequest;
+    private String observedDeliveryToken;
     private DualStackDnsConfiguration dualStackLanConfiguration;
 
     public LinuxDnsServerSystemD() throws KuraException {
@@ -198,6 +203,7 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         if (!supportsDualStackLan()) {
             throw new KuraException(KuraErrorCode.SERVICE_UNAVAILABLE, "Paired dual-stack BIND LAN listener");
         }
+        String action;
         if (config.enabled()) {
             boolean scoped = config.forwarders().stream().anyMatch(DnsResolver::hasZone);
             if (scoped && !supportsScopedResolvers()) {
@@ -209,9 +215,9 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
                     .map(prefix -> wireAddress(prefix.address()) + "/" + prefix.length()).sorted()
                     .collect(Collectors.joining(","));
             String mode = scoped ? "enable-lan-scoped" : "enable-lan-dual";
-            changeBindService("configure:" + mode + ":" + forwarders + ":" + networks);
+            action = "configure:" + mode + ":" + forwarders + ":" + networks;
         } else {
-            changeBindService("configure:disable::");
+            action = "configure:disable::";
         }
         var v4Forwarders = config.forwarders().stream().map(DnsResolver::address)
                 .filter(IP4Address.class::isInstance).map(IP4Address.class::cast)
@@ -219,8 +225,7 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         var v4Networks = config.allowedNetworks().stream().filter(prefix -> prefix.address() instanceof IP4Address)
                 .map(prefix -> new NetworkPair<>((IP4Address) prefix.address(), prefix.length()))
                 .collect(Collectors.toUnmodifiableSet());
-        rememberConfiguration(new DnsServerConfigIP4(v4Forwarders, v4Networks));
-        this.dualStackLanConfiguration = config;
+        changeBindService(action, new DnsServerConfigIP4(v4Forwarders, v4Networks), config);
     }
 
     private static String wireAddress(IPAddress address) {
@@ -238,34 +243,44 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
                 .collect(Collectors.toUnmodifiableSet());
         String addresses = forwarders.stream().map(IP4Address::getHostAddress).sorted().collect(Collectors.joining(","));
         String prefixes = networks.stream().map(NetworkPair::toString).sorted().collect(Collectors.joining(","));
-        changeBindService("configure:" + mode + ":" + addresses + ":" + prefixes);
-        rememberConfiguration(new DnsServerConfigIP4(forwarders, networks));
-        this.dualStackLanConfiguration = null;
+        changeBindService("configure:" + mode + ":" + addresses + ":" + prefixes,
+                new DnsServerConfigIP4(forwarders, networks), null);
     }
 
-    private synchronized void changeBindService(String action) throws KuraException {
-        if (this.unresolvedBindRequest != null) {
-            throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR,
-                    "Unresolved BIND operation " + this.unresolvedBindRequest);
+    private void changeBindService(String action) throws KuraException {
+        changeBindService(action, null, null);
+    }
+
+    private synchronized void changeBindService(String action, DnsServerConfigIP4 ipv4,
+            DualStackDnsConfiguration dualStack) throws KuraException {
+        BindRequest original = this.unresolvedBindRequest;
+        if (original != null) {
+            confirmPendingDelivery();
+            if (this.unresolvedBindRequest != null) {
+                throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR, "Unresolved BIND operation " + original.id());
+            }
+            if (original.action().equals(action)) {
+                publishConfiguration(ipv4, dualStack);
+                return;
+            }
         }
         UUID id = UUID.randomUUID();
         String scope = this.useOutcomeProtocol ? readScope(id) : null;
-        // A missing result leaves the durable receipt fence closed. Acknowledge
-        // only after this JVM has observed a successful original response.
-        this.unresolvedBindRequest = id;
+        this.unresolvedBindRequest = new BindRequest(id, scope, action, ipv4, dualStack);
         ByteArrayOutputStream reply = new ByteArrayOutputStream();
         String request = scope == null ? action : "scoped:" + scope + ":" + action;
         CommandStatus status = bindCommand(request, id, reply);
         if (status.getExitStatus().isSuccessful()) {
             if (scope != null) {
                 String token = reply.toString(StandardCharsets.US_ASCII).strip();
-                if (!isProof(token)
-                        || !bindCommand("acknowledge:" + scope + ":" + token, id).getExitStatus().isSuccessful()) {
-                    throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR,
-                            "BIND acknowledgment UNKNOWN (" + id + ", " + scope + ")");
+                if (!isProof(token)) {
+                    throw deliveryUnknown(this.unresolvedBindRequest);
                 }
+                this.observedDeliveryToken = token;
+                acknowledge(this.unresolvedBindRequest);
+            } else {
+                finish(this.unresolvedBindRequest);
             }
-            this.unresolvedBindRequest = null;
             return;
         }
 
@@ -277,6 +292,45 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
         String verb = action.startsWith("configure:") ? "configure" : action;
         String reference = scope == null ? id.toString() : id + ", " + scope;
         throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR, "BIND " + verb + " " + outcome + " (" + reference + ")");
+    }
+
+    @Override
+    public synchronized void confirmPendingDelivery() throws KuraException {
+        BindRequest pending = this.unresolvedBindRequest;
+        if (pending == null || this.observedDeliveryToken == null) {
+            return;
+        }
+        if (!pending.scope().equals(readScope(pending.id()))) {
+            throw deliveryUnknown(pending);
+        }
+        acknowledge(pending);
+    }
+
+    private void acknowledge(BindRequest pending) throws KuraException {
+        // The actor verifies the original Root, operation, committed result and its delivery token.
+        String action = "acknowledge:" + pending.scope() + ":" + this.observedDeliveryToken;
+        if (!bindCommand(action, pending.id()).getExitStatus().isSuccessful()) {
+            throw deliveryUnknown(pending);
+        }
+        finish(pending);
+    }
+
+    private void finish(BindRequest pending) {
+        publishConfiguration(pending.ipv4(), pending.dualStack());
+        this.observedDeliveryToken = null;
+        this.unresolvedBindRequest = null;
+    }
+
+    private void publishConfiguration(DnsServerConfigIP4 ipv4, DualStackDnsConfiguration dualStack) {
+        if (ipv4 != null) {
+            rememberConfiguration(ipv4);
+            this.dualStackLanConfiguration = dualStack;
+        }
+    }
+
+    private static KuraException deliveryUnknown(BindRequest pending) {
+        return new KuraException(KuraErrorCode.OS_COMMAND_ERROR,
+                "BIND acknowledgment UNKNOWN (" + pending.id() + ", " + pending.scope() + ")");
     }
 
     private String readScope(UUID id) throws KuraException {

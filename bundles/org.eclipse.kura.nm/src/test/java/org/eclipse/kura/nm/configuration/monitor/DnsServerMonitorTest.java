@@ -366,6 +366,10 @@ public class DnsServerMonitorTest {
         verify(firstWriter).applyLanConfiguration(any(), eq(true));
 
         when(firstWriter.hasUnresolvedWrite()).thenReturn(true);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(firstWriter).confirmPendingDelivery();
+        verify(firstWriter).applyLanConfiguration(any(), eq(true));
+
         reference.set(next);
         this.scheduledTasks.advance(Duration.ofMinutes(1));
         verifyNoInteractions(next);

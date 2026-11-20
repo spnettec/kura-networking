@@ -30,6 +30,11 @@ public interface DnsServerConfigurationApplier {
         return false;
     }
 
+    /** Finish delivery of a previously observed successful response, if any. */
+    default void confirmPendingDelivery() throws KuraException {
+        // Providers without a delivery protocol have nothing to confirm.
+    }
+
     default DualStackDnsConfiguration getDualStackLanConfiguration() {
         return null;
     }
