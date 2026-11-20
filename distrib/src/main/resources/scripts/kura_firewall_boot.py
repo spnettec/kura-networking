@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: EPL-2.0
 """Validate and record each family of the legacy boot restore."""
 from contextlib import ExitStack, contextmanager
+import errno
 import fcntl
 from hashlib import file_digest, sha256
 import json
@@ -20,6 +21,8 @@ MARKERS = (Path('/etc/kura/firewall-owner-agent'),
            Path('/opt/eclipse/kura/framework/firewall-owner-agent'))
 FAMILIES = ('iptables', 'ip6tables')
 STATE = Path('/var/lib/kura-legacy-firewall/boot-restore')
+DPKG_LOCK = Path('/var/lib/dpkg/lock')
+LAUNCHER = '/opt/eclipse/kura/bin/firewall'
 ENVIRONMENT = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
 SAFE_OPEN = os.O_CLOEXEC | os.O_NOFOLLOW
 
@@ -66,6 +69,35 @@ def snapshots(*, metadata_only=False):
 
 def agent_owns_firewall():
     return any(os.path.lexists(path) for path in MARKERS)
+
+
+@contextmanager
+def dpkg_idle():
+    # A filesystem-only installation on a non-Debian image has no dpkg database.
+    if not os.path.lexists(DPKG_LOCK.parent):
+        yield
+        return
+    for path in reversed(DPKG_LOCK.parents):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('Unsafe Debian package database directory')
+    fd = os.open(DPKG_LOCK, os.O_RDONLY | os.O_NONBLOCK | SAFE_OPEN)
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or before.st_gid != 0
+                or before.st_mode & 0o002 or before.st_nlink != 1):
+            raise ValueError('Unsafe Debian package database lock')
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno in (errno.EACCES, errno.EAGAIN):
+                raise ValueError('Debian package maintenance is in progress') from error
+            raise
+        if not os.path.samestat(before, DPKG_LOCK.lstat()):
+            raise ValueError('Debian package database lock changed')
+        yield
+    finally:
+        os.close(fd)
 
 
 @contextmanager
@@ -245,9 +277,15 @@ def restore(profile):
 
 if __name__ == '__main__':
     try:
-        if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ('networking', 'firewall-only'):
+        if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ('networking', 'firewall-only', 'launch-networking'):
             raise ValueError('Invalid site firewall boot entrypoint')
-        print(restore(sys.argv[1]))
+        with dpkg_idle():
+            if sys.argv[1] == 'launch-networking':
+                # Keep the database lock through the standard launcher's chain
+                # setup, forwarding and site extension, including after restore.
+                env = dict(os.environ, _KURA_FIREWALL_LOCK_HELD='1')
+                sys.exit(subprocess.call(['/bin/bash', LAUNCHER], env=env))
+            print(restore(sys.argv[1]))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'Cannot restore site firewall rules: {error}', file=sys.stderr)
         sys.exit(1)

@@ -32,8 +32,13 @@ fi
 
 ipforward_file=/proc/sys/net/ipv4/ip_forward
 ip6forward_file=/proc/sys/net/ipv6/conf/all/forwarding
+boot_helper="${KURA_FIREWALL_HOME}/libexec/addons/networking/kura_firewall_boot.py"
+if [ "${_KURA_FIREWALL_LOCK_HELD:-}" != 1 ]; then
+    # Private reentry for the Root launcher supervisor.
+    exec /usr/bin/python3 -I -B "$boot_helper" launch-networking
+fi
 
-forwarding=$(/usr/bin/python3 -I -B "${KURA_FIREWALL_HOME}/libexec/addons/networking/kura_firewall_boot.py" networking)
+forwarding=$(/usr/bin/python3 -I -B "$boot_helper" networking)
 case "$forwarding" in
     owned) exit 0 ;;
     "0 0"|"0 1"|"1 0"|"1 1") read -r ipv4_forwarding ipv6_forwarding <<< "$forwarding" ;;

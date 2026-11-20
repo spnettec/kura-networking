@@ -15,6 +15,32 @@ FIREWALL_ONLY = ROOT / "distrib-firewall/src/main/resources/scripts/firewall-onl
 SPEC = importlib.util.spec_from_file_location("firewall_boot", NETWORK / "kura_firewall_boot.py")
 firewall_boot = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(firewall_boot)
+MAINTENANCE_SPEC = importlib.util.spec_from_file_location(
+    "firewall_boot_maintenance", ROOT / "distrib/verify-firewall-boot-maintenance.py"
+)
+firewall_maintenance = importlib.util.module_from_spec(MAINTENANCE_SPEC)
+MAINTENANCE_SPEC.loader.exec_module(firewall_maintenance)
+
+
+class FirewallPackageMaintenance(unittest.TestCase):
+    def test_pending_boot_restore_blocks_maintenance_but_preserves_the_package_on_abort(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(firewall_maintenance.os, "geteuid", return_value=0), \
+                patch.object(firewall_maintenance, "pending_restore", return_value=True):
+            for hook, action in (("preinst", "install"), ("preinst", "upgrade"), ("prerm", "remove"),
+                                 ("prerm", "failed-upgrade"), ("postinst", "configure"), ("postrm", "purge")):
+                with self.subTest(hook=hook, action=action), self.assertRaisesRegex(ValueError, "restore is pending"):
+                    firewall_maintenance.check(hook, action)
+            with patch("builtins.print") as output:
+                firewall_maintenance.check("postinst", "abort-upgrade")
+            output.assert_called_once_with("preserve")
+
+    def test_package_guard_refuses_a_foreign_debian_root_before_inspecting_any_restore(self):
+        with patch.dict(os.environ, {"DPKG_ROOT": "/elsewhere"}, clear=True), \
+                patch.object(firewall_maintenance.os, "geteuid", return_value=0), \
+                patch.object(firewall_maintenance, "pending_restore") as pending:
+            with self.assertRaisesRegex(ValueError, "Unpaired Debian package Root"):
+                firewall_maintenance.check("preinst", "upgrade")
+            pending.assert_not_called()
 
 
 class FirewallBootPreflight(unittest.TestCase):

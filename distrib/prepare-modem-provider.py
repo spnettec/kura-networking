@@ -41,6 +41,30 @@ def embed_preinst(control, *, require_location):
     control.write_text(preinst.replace(token, source))
 
 
+def embed_firewall_maintenance(directory):
+    guard = Path(__file__).with_name('verify-firewall-boot-maintenance.py').read_text().rstrip()
+    compile(guard, 'verify-firewall-boot-maintenance.py', 'exec')
+    for hook in ('preinst', 'prerm', 'postinst', 'postrm'):
+        control = directory / hook
+        first, _, body = control.read_text().partition('\n')
+        if first != '#!/bin/bash' or 'KURA_FIREWALL_BOOT_MAINTENANCE' in body:
+            raise ValueError(f'Unexpected Networking control script: {hook}')
+        admission = f"""if firewall_admission=$(/usr/bin/python3 -I -B - {hook} "${{1:-}}" <<'KURA_FIREWALL_BOOT_MAINTENANCE'
+{guard}
+KURA_FIREWALL_BOOT_MAINTENANCE
+); then
+    case "$firewall_admission" in
+        preserve) exit 0 ;;
+        '') ;;
+        *) exit 1 ;;
+    esac
+else
+    exit "$?"
+fi
+"""
+        control.write_text(f'{first}\n{admission}\n{body}')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('modem_jar', type=Path)
@@ -113,3 +137,4 @@ if __name__ == '__main__':
         write_cohort(args.dhcp_nm_jar, args.modem_location_proof, 'org.eclipse.kura.nm', 'Modem-Location',
                      route + 'ModemResetClient.class', b'ready-gps')
     embed_preinst(args.preinst, require_location=args.modem_location_proof is not None)
+    embed_firewall_maintenance(args.preinst.parent)
