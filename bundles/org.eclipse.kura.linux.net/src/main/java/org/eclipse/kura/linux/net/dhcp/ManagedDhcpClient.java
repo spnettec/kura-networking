@@ -30,8 +30,14 @@ public final class ManagedDhcpClient {
     private static final String CLIENT = "/opt/eclipse/kura/bin/kura_dhcp_service.py";
     private static final Path COHORT = Path.of("/usr/libexec/kura-dhcp-service/cohort.json");
     private final CommandExecutorService executor;
-    private UUID unresolved;
-    private String unresolvedScope;
+    private Operation unresolved;
+
+    private record Operation(UUID id, String scope, String model) {
+
+        private KuraException unknown() {
+            return commandError("DHCP outcome UNKNOWN (" + this.id + ", " + this.scope + ")");
+        }
+    }
 
     public ManagedDhcpClient(CommandExecutorService executor) {
         this.executor = executor;
@@ -53,10 +59,17 @@ public final class ManagedDhcpClient {
     }
 
     public synchronized void reconcile(List<InterfaceConfiguration> configurations) throws KuraException {
-        if (this.unresolved != null) {
-            throw commandError("DHCP outcome UNKNOWN (" + this.unresolved + ", " + this.unresolvedScope + ")");
-        }
         String model = configurations.stream().map(InterfaceConfiguration::toModel).collect(Collectors.joining(";"));
+        Operation original = this.unresolved;
+        if (original != null) {
+            if (!original.scope().equals(readProof("scope", original.id()))) {
+                throw original.unknown();
+            }
+            acknowledge(original, readProof("outcome:" + original.scope(), original.id()));
+            if (original.model().equals(model)) {
+                return;
+            }
+        }
         UUID id = UUID.randomUUID();
         int status = execute("compare:" + model, id, null);
         if (status == 0) {
@@ -66,27 +79,31 @@ public final class ManagedDhcpClient {
             throw commandError("Cannot establish the current paired DHCP state");
         }
 
-        ByteArrayOutputStream reply = new ByteArrayOutputStream();
-        int scoped = execute("scope", id, reply);
-        String scope = proof(reply);
-        if (scoped != 0 || scope == null) {
+        String scope = readProof("scope", id);
+        if (scope == null) {
             throw commandError("Unpaired DHCP operation scope");
         }
-        this.unresolved = id;
-        this.unresolvedScope = scope;
-        reply.reset();
+        Operation operation = new Operation(id, scope, model);
+        this.unresolved = operation;
+        ByteArrayOutputStream reply = new ByteArrayOutputStream();
         int applied = execute("apply:" + scope + ":" + model, id, reply);
-        String token = proof(reply);
         if (applied == 1) {
             this.unresolved = null;
-            this.unresolvedScope = null;
             throw commandError("DHCP configuration refused (" + id + ")");
         }
-        if (applied != 0 || token == null || execute("acknowledge:" + scope + ":" + token, id, null) != 0) {
-            throw commandError("DHCP outcome UNKNOWN (" + id + ", " + scope + ")");
+        acknowledge(operation, applied == 0 ? proof(reply) : null);
+    }
+
+    private String readProof(String action, UUID id) {
+        ByteArrayOutputStream reply = new ByteArrayOutputStream();
+        return execute(action, id, reply) == 0 ? proof(reply) : null;
+    }
+
+    private void acknowledge(Operation operation, String token) throws KuraException {
+        if (token == null || execute("acknowledge:" + operation.scope() + ":" + token, operation.id(), null) != 0) {
+            throw operation.unknown();
         }
         this.unresolved = null;
-        this.unresolvedScope = null;
     }
 
     private int execute(String action, UUID id, ByteArrayOutputStream output) {
