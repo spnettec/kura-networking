@@ -58,8 +58,8 @@ def check():
             raise ValueError('Core cannot verify the persisted DHCP configuration')
     if REQUIRE_BIND:
         script = check_actor(Path('/usr/libexec/kura-bind-service'), 'kura-bind-service', 'kura_bind_service.py')
-        if b"'paired-outcome'" not in script:
-            raise ValueError('Core cannot verify the persisted BIND request')
+        if not all(marker in script for marker in (b"'paired-outcome'", b"'compare-config'")):
+            raise ValueError('Core cannot verify the persisted BIND request and current configuration')
 
 
 def check_actor(directory, unit_name, script_name):

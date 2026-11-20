@@ -206,7 +206,8 @@ public class DnsServerMonitor {
             }
         }
         var desired = new DualStackDnsConfiguration(forwarders, forwarders.isEmpty() ? Set.of() : networks);
-        if (!desired.equals(applier.getDualStackLanConfiguration())) {
+        var current = applier.getDualStackLanConfiguration();
+        if (!desired.equals(current) && (current != null || !applier.restoreDualStackLanConfiguration(desired))) {
             applier.applyDualStackLanConfiguration(desired);
         }
     }

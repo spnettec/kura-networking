@@ -282,6 +282,24 @@ public class DnsServerMonitorTest {
     }
 
     @Test
+    void startsWithTheVerifiedInstalledModelWithoutPublishingItAgain() throws IOException, KuraException {
+        givenNetworkProperties();
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of());
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(mock(CommandExecutorService.class), () -> service);
+        this.monitor.setNetworkProperties(this.networkProperties);
+        var disabled = new DualStackDnsConfiguration(Set.of(), Set.of());
+        when(applier.restoreDualStackLanConfiguration(disabled)).thenReturn(true);
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).restoreDualStackLanConfiguration(disabled);
+        verify(applier, never()).applyDualStackLanConfiguration(any());
+    }
+
+    @Test
     void aRecreatedZoneReappliesAResolverWithTheSameAddressAndInterfaceName() throws IOException, KuraException {
         givenNetworkProperties();
         DnsServerService service = mock(DnsServerService.class,

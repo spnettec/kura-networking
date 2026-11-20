@@ -203,6 +203,36 @@ public class LinuxDnsServerSystemD extends LinuxDnsServer implements DnsServerSe
     }
 
     @Override
+    public synchronized boolean restoreDualStackLanConfiguration(DualStackDnsConfiguration desired) throws KuraException {
+        if (!supportsDualStackLan()) {
+            return false;
+        }
+        try (var sender = new PendingNetworkOperation(SENDER, 32768)) {
+            recover(sender);
+            if (desired.equals(this.dualStackLanConfiguration)) {
+                return true;
+            }
+            // The all-zero ID is reserved here for an observation. No mutation is allocated or dispatched.
+            UUID observation = new UUID(0, 0);
+            String scope = readScope(observation);
+            var request = new BindRequest(observation, scope, BindRequest.dualMode(desired),
+                    BindRequest.ipv4Projection(desired), desired);
+            int status = bindCommand("compare-config:" + scope + ":" + request.action(), observation)
+                    .getExitStatus().getExitCode();
+            if (status == 5) {
+                return false;
+            }
+            if (status != 0) {
+                throw new KuraException(KuraErrorCode.OS_COMMAND_ERROR, "Cannot compare the original BIND configuration");
+            }
+            publishConfiguration(request.ipv4(), desired);
+            return true;
+        } catch (IOException | OverlappingFileLockException e) {
+            throw senderFailure(e);
+        }
+    }
+
+    @Override
     public synchronized void applyDualStackLanConfiguration(DualStackDnsConfiguration config) throws KuraException {
         if (!supportsDualStackLan()) {
             throw new KuraException(KuraErrorCode.SERVICE_UNAVAILABLE, "Paired dual-stack BIND LAN listener");

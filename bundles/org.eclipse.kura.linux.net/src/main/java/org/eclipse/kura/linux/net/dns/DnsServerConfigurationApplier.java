@@ -35,6 +35,11 @@ public interface DnsServerConfigurationApplier {
         // Providers without a delivery protocol have nothing to confirm.
     }
 
+    /** Recover a previously published model after the provider starts, if it still matches the live service. */
+    default boolean restoreDualStackLanConfiguration(DualStackDnsConfiguration desired) throws KuraException {
+        return false;
+    }
+
     default DualStackDnsConfiguration getDualStackLanConfiguration() {
         return null;
     }
