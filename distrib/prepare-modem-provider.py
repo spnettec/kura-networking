@@ -127,6 +127,10 @@ if __name__ == '__main__':
             if (b'resetModem' not in archive.read(route + 'ModemTaskScheduler.class')
                     or b'ModemResetClient' not in archive.read(route + 'NMDbusConnector.class')):
                 raise ValueError('The scheduled ModemManager reset is missing the paired client')
+            if (b'ModemOperationStore' not in archive.read(route + 'ModemResetClient.class')
+                    or not {route + 'ModemOperationStore.class', route + 'ModemOperationStore$Operation.class'}
+                    <= set(archive.namelist())):
+                raise ValueError('The modem client is missing its persistent sender')
         write_cohort(args.dhcp_nm_jar, args.modem_reset_proof, 'org.eclipse.kura.nm', 'Modem-Reset',
                      route + 'ModemResetClient.class', b'/opt/eclipse/kura/bin/kura_modem_reset.py')
     if args.modem_location_proof:
