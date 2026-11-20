@@ -5,9 +5,12 @@ import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.Pipe;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Set;
 import org.eclipse.kura.configuration.ConfigurationService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 class ManagementBridgeTest {
     private static JsonObject frame(String method) {
         JsonObject f = new JsonObject(); f.addProperty("version", 1); f.addProperty("kind", "request");
@@ -31,5 +34,13 @@ class ManagementBridgeTest {
         verify(service).getConfigurableComponentPids(); verify(service).getSnapshots(); verifyNoMoreInteractions(service);
         bridge.unsetConfigurationService(service);
         assertEquals("KURA_UNAVAILABLE", bridge.handle(frame("kura.configuration.list")).get("error").getAsString());
+    }
+
+    @Test void unsafeInstalledAllowlistCannotFallBackToTheLegacyProperty(@TempDir Path directory) throws Exception {
+        Path policy = directory.resolve("management-configuration-update.pids");
+        assertEquals(Set.of("reviewed.pid"), ManagementBridge.configuredUpdatePids(policy, "reviewed.pid"));
+        Path other = Files.writeString(directory.resolve("other"), "different.pid\n");
+        Files.createSymbolicLink(policy, other);
+        assertThrows(IOException.class, () -> ManagementBridge.configuredUpdatePids(policy, "reviewed.pid"));
     }
 }

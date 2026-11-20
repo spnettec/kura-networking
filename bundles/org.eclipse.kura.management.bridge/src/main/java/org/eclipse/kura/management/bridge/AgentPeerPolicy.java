@@ -142,6 +142,15 @@ final class AgentPeerPolicy {
 
     private record Protected(byte[] bytes, String sha256) { }
 
+    static byte[] readOptionalRootFile(Path path, long maximum) throws IOException {
+        try {
+            attributes(path);
+        } catch (java.nio.file.NoSuchFileException absent) {
+            return null;
+        }
+        return readProtected(path, 0644, maximum, true).bytes();
+    }
+
     private static Protected readProtected(Path path, int mode, long maximum, boolean retain) throws IOException {
         rootParents(path);
         Map<String, Object> before = attributes(path);

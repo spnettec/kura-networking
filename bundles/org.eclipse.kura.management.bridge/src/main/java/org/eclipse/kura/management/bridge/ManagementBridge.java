@@ -7,7 +7,10 @@ import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -109,7 +112,23 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         if(this.recoveryVerifier==value){this.recoveryVerifier=null;}
     }
     private static java.util.Set<String> configuredUpdatePids() {
-        String value = System.getProperty("kura.management.configuration.update.pids", "");
+        try {
+            return configuredUpdatePids(Path.of("/etc/kura/management-configuration-update.pids"),
+                    System.getProperty("kura.management.configuration.update.pids", ""));
+        } catch (IOException | IllegalArgumentException error) {
+            LOG.warn("Configuration updates disabled because the local PID allowlist is unsafe or invalid");
+            return java.util.Set.of();
+        }
+    }
+
+    static java.util.Set<String> configuredUpdatePids(Path path, String value) throws IOException {
+        byte[] installed = AgentPeerPolicy.readOptionalRootFile(path, 65536);
+        if (installed != null) {
+            if (!value.isBlank()) {
+                throw new IllegalArgumentException("Multiple configuration update policies");
+            }
+            value = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(installed)).toString();
+        }
         if (value.length() > 65536) { throw new IllegalArgumentException("Invalid configuration update policy"); }
         var pids = java.util.Arrays.stream(value.split(",")).map(String::trim).filter(v -> !v.isEmpty())
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
