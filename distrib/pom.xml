@@ -717,6 +717,17 @@
                                 </data>
                                 <data>
                                     <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura_firewall_boot.py</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
                                     <src>${project.basedir}/src/main/resources/scripts/99-kura-nm.conf</src>
                                     <dst>99-kura-nm.conf</dst>
                                     <mapper>

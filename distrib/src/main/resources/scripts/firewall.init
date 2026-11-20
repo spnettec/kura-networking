@@ -30,11 +30,15 @@ if [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent 
     exit 0
 fi
 
-iptables_config_file=/etc/sysconfig/iptables
 ipforward_file=/proc/sys/net/ipv4/ip_forward
-ip6tables_config_file=/etc/sysconfig/ip6tables
 ip6forward_file=/proc/sys/net/ipv6/conf/all/forwarding
-enable_ipforwarding=false;
+
+forwarding=$(/usr/bin/python3 -I -B "${KURA_FIREWALL_HOME}/libexec/addons/networking/kura_firewall_boot.py" networking)
+case "$forwarding" in
+    owned) exit 0 ;;
+    "0 0"|"0 1"|"1 0"|"1 1") read -r ipv4_forwarding ipv6_forwarding <<< "$forwarding" ;;
+    *) echo "Invalid firewall boot forwarding state" >&2; exit 1 ;;
+esac
 
 create_filter_chains() {
     iptables_command="$1"
@@ -108,43 +112,16 @@ configure_policies() {
 	fi
 }
 
-configure_ip_forwarding() {
-    config_file="$1"
-    ipforward_config_file="$2"
-    enable_ipforwarding=false
-	# enable ip forwarding if needed
-	if [ -f "$config_file" ]; then
-		while IFS='' read -r line || [[ -n "$line" ]]; do
-		    if [[ $line =~ "-A forward-kura" ]]; then
-		        enable_ipforwarding=true
-		        break
-		    fi
-		done < "$config_file"
-	fi
-	if [ "$enable_ipforwarding" = true ]; then
-	    echo "1" > "$ipforward_config_file"
-	else
-	    echo "0" > "$ipforward_config_file"
-	fi
-}
-
-if [ -f $iptables_config_file ]; then
-	iptables-restore < $iptables_config_file
-fi
-if [ -f $ip6tables_config_file ]; then
-	ip6tables-restore < $ip6tables_config_file
-fi
-
 configure_iptables() {
     create_filter_chains "$1"
     create_nat_chains "$1"
     create_mangle_chains "$1"
     configure_policies "$1"
-    configure_ip_forwarding "$2" "$3"
+    printf '%s\n' "$2" > "$3"
 }
 
-configure_iptables iptables "$iptables_config_file" "$ipforward_file"
-configure_iptables ip6tables "$ip6tables_config_file" "$ip6forward_file"
+configure_iptables iptables "$ipv4_forwarding" "$ipforward_file"
+configure_iptables ip6tables "$ipv6_forwarding" "$ip6forward_file"
 
 # source a custom firewall script
 if [ -f /etc/init.d/firewall_cust ]; then

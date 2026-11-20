@@ -1,14 +1,54 @@
 """Exercise the boot entrypoints and package lifecycles with no host dispatch."""
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 NETWORK = ROOT / "distrib/src/main/resources/scripts"
 FIREWALL_ONLY = ROOT / "distrib-firewall/src/main/resources/scripts/firewall-only.init"
+SPEC = importlib.util.spec_from_file_location("firewall_boot", NETWORK / "kura_firewall_boot.py")
+firewall_boot = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(firewall_boot)
+
+
+class FirewallBootPreflight(unittest.TestCase):
+    def setUp(self):
+        # Isolate the command boundary. The Linux fixture separately checks real Root files.
+        self.input = ((b"example -A forward-kura", (1,)), (b"example", (2,)))
+        self.metadata = tuple((None, item[1]) for item in self.input)
+        self.enterContext(patch.object(firewall_boot.shutil, "which",
+                                       side_effect=lambda program, **kwargs: "/usr/sbin/" + program))
+        self.enterContext(patch.object(firewall_boot, "agent_owns_firewall", return_value=False))
+        self.observe = self.enterContext(patch.object(firewall_boot, "snapshots",
+                                                       side_effect=[self.input, self.metadata]))
+        self.commands = self.enterContext(patch.object(firewall_boot.subprocess, "run"))
+
+    def test_both_tests_complete_before_restoring_the_same_observed_inputs(self):
+        self.assertEqual("1 0", firewall_boot.restore("networking"))
+        args = [call.args[0] for call in self.commands.call_args_list]
+        self.assertEqual([["/usr/sbin/iptables-restore", "--test"],
+                          ["/usr/sbin/ip6tables-restore", "--test"], ["/usr/sbin/iptables-restore"],
+                          ["/usr/sbin/ip6tables-restore"]], args)
+        self.assertEqual([self.input[0][0], self.input[1][0]] * 2,
+                         [call.kwargs["input"] for call in self.commands.call_args_list])
+
+    def test_rejection_of_ipv6_never_writes_valid_ipv4(self):
+        self.commands.side_effect = [None, subprocess.CalledProcessError(1, ["ip6tables-restore", "--test"])]
+        with self.assertRaises(subprocess.CalledProcessError):
+            firewall_boot.restore("firewall-only")
+        self.assertEqual(2, self.commands.call_count)
+        self.assertTrue(all(call.args[0][-1] == "--test" for call in self.commands.call_args_list))
+
+    def test_changed_site_file_after_validation_prevents_restore(self):
+        self.observe.side_effect = [self.input, (self.metadata[0], (None, (3,)))]
+        with self.assertRaisesRegex(ValueError, "inputs changed"):
+            firewall_boot.restore("firewall-only")
+        self.assertEqual(2, self.commands.call_count)
 
 
 class FirewallOwnershipContract(unittest.TestCase):
