@@ -12,6 +12,7 @@ import sys
 ACTOR = Path('/usr/libexec/kura-modem-driver')
 LOCATION_ACTOR = Path('/usr/libexec/kura-modem-reset')
 REQUIRE_LOCATION = True
+REQUIRE_DHCP = True
 UNITS = Path('/usr/lib/systemd/system')
 ENVIRONMENT = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'}
 
@@ -43,16 +44,20 @@ def check():
     state = query('-W', '-f=\x24{db:Status-Status}', 'kura-core')
     if state not in {'installed', 'unpacked', 'half-configured'}:
         raise ValueError('Core modem broker payload is unavailable')
-    check_actor(ACTOR, 'driver', 'kura_modem_driver.py')
+    check_actor(ACTOR, 'kura-modem-driver', 'kura_modem_driver.py')
     if REQUIRE_LOCATION:
-        script = check_actor(LOCATION_ACTOR, 'reset', 'kura_modem_reset.py')
+        script = check_actor(LOCATION_ACTOR, 'kura-modem-reset', 'kura_modem_reset.py')
         if b"'paired-outcome'" not in script:
             raise ValueError('Core cannot verify the original persisted modem request')
         if b"'ready-gps'" not in script:
             raise ValueError('Core does not implement the paired modem location protocol')
+    if REQUIRE_DHCP:
+        script = check_actor(Path('/usr/libexec/kura-dhcp-service'), 'kura-dhcp-service', 'kura_dhcp_service.py')
+        if b"'paired-outcome'" not in script:
+            raise ValueError('Core cannot verify the persisted DHCP configuration')
 
 
-def check_actor(directory, unit_suffix, script_name):
+def check_actor(directory, unit_name, script_name):
     proof = json.loads(asset(directory / 'cohort.json'))
     if (type(proof['schema']) is not int or proof['schema'] != 1
             or not re.fullmatch(r'[0-9a-f]{64}', proof['mainUnitSha256'])):
@@ -61,8 +66,8 @@ def check_actor(directory, unit_suffix, script_name):
     script = asset(script_path)
     for path, contents in (
         (script_path, script),
-        (UNITS / f'kura-modem-{unit_suffix}.socket', asset(UNITS / f'kura-modem-{unit_suffix}.socket')),
-        (UNITS / f'kura-modem-{unit_suffix}@.service', asset(UNITS / f'kura-modem-{unit_suffix}@.service')),
+        (UNITS / f'{unit_name}.socket', asset(UNITS / f'{unit_name}.socket')),
+        (UNITS / f'{unit_name}@.service', asset(UNITS / f'{unit_name}@.service')),
     ):
         if hashlib.sha256(contents).hexdigest() != proof['files'][path.name]:
             raise ValueError('Core modem broker asset fingerprint changed')

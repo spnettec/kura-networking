@@ -18,6 +18,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Queue;
@@ -32,12 +33,16 @@ import org.eclipse.kura.net.IP4Address;
 import org.eclipse.kura.net.dhcp.DhcpServerConfigIP4;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class ManagedDhcpClientTest {
 
     private static final String SCOPE = "a".repeat(64);
     private static final String TOKEN = "b".repeat(64);
     private final Queue<Step> steps = new ArrayDeque<>();
+    @TempDir
+    Path data;
+    private CommandExecutorService executor;
     private ManagedDhcpClient client;
     private UUID id;
     private UUID previousId;
@@ -47,7 +52,7 @@ class ManagedDhcpClientTest {
 
     @BeforeEach
     void setup() {
-        CommandExecutorService executor = mock(CommandExecutorService.class);
+        this.executor = mock(CommandExecutorService.class);
         when(executor.execute(any(Command.class))).thenAnswer(call -> {
             Command command = call.getArgument(0);
             String[] args = command.getCommandLine();
@@ -70,7 +75,7 @@ class ManagedDhcpClientTest {
             when(status.getExitCode()).thenReturn(step.exit());
             return new CommandStatus(command, status);
         });
-        this.client = new ManagedDhcpClient(executor);
+        this.client = new ManagedDhcpClient(this.executor, this.data.resolve("dhcp-control"));
     }
 
     private void initialApply(int result, String proof) {
@@ -86,7 +91,7 @@ class ManagedDhcpClientTest {
         this.steps.add(new Step(ack, 2, null));
         assertThrows(KuraException.class, () -> this.client.reconcile(List.of()));
         this.steps.add(new Step("scope", 0, SCOPE));
-        this.steps.add(new Step("outcome:" + SCOPE, 0, TOKEN));
+        this.steps.add(new Step("paired-outcome:apply:" + SCOPE + ":", 0, TOKEN));
         this.steps.add(new Step(ack, 0, null));
         this.client.reconcile(List.of());
         assertTrue(this.steps.isEmpty());
@@ -105,7 +110,7 @@ class ManagedDhcpClientTest {
         when(config.getRangeEnd()).thenReturn((IP4Address) IP4Address.parseHostAddress("192.0.2.9"));
         when(config.getDefaultLeaseTime()).thenReturn(120);
         this.steps.add(new Step("scope", 0, SCOPE));
-        this.steps.add(new Step("outcome:" + SCOPE, 0, TOKEN));
+        this.steps.add(new Step("paired-outcome:apply:" + SCOPE + ":", 0, TOKEN));
         this.steps.add(new Step("acknowledge:" + SCOPE + ":" + TOKEN, 0, null));
         this.steps.add(new Step("compare:lan0,192.0.2.1,24,192.0.2.2,192.0.2.9,,120,0", 0, null));
         this.client.reconcile(List.of(new ManagedDhcpClient.InterfaceConfiguration(host, config)));
@@ -117,18 +122,19 @@ class ManagedDhcpClientTest {
     void changedRootMissingResultAndMalformedProofKeepTheOriginalOperationPending() throws KuraException {
         initialApply(2, null);
         assertThrows(KuraException.class, () -> this.client.reconcile(List.of()));
+        this.client = new ManagedDhcpClient(this.executor, this.data.resolve("dhcp-control"));
         this.steps.add(new Step("scope", 0, "c".repeat(64)));
         assertThrows(KuraException.class, () -> this.client.reconcile(List.of()));
         assertTrue(this.steps.isEmpty());
-        for (Step inconclusive : List.of(new Step("outcome:" + SCOPE, 4, null),
-                new Step("outcome:" + SCOPE, 2, null), new Step("outcome:" + SCOPE, 0, "malformed"))) {
+        for (Step inconclusive : List.of(new Step("paired-outcome:apply:" + SCOPE + ":", 4, null),
+                new Step("paired-outcome:apply:" + SCOPE + ":", 2, null), new Step("paired-outcome:apply:" + SCOPE + ":", 0, "malformed"))) {
             this.steps.add(new Step("scope", 0, SCOPE));
             this.steps.add(inconclusive);
             assertThrows(KuraException.class, () -> this.client.reconcile(List.of()));
             assertTrue(this.steps.isEmpty());
         }
         this.steps.add(new Step("scope", 0, SCOPE));
-        this.steps.add(new Step("outcome:" + SCOPE, 0, TOKEN));
+        this.steps.add(new Step("paired-outcome:apply:" + SCOPE + ":", 0, TOKEN));
         this.steps.add(new Step("acknowledge:" + SCOPE + ":" + TOKEN, 0, null));
         this.client.reconcile(List.of());
         assertTrue(this.steps.isEmpty());

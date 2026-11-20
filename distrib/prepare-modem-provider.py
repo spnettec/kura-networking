@@ -28,16 +28,18 @@ def write_cohort(jar, output, bundle, protocol, implementation, client, *, polic
     output.write_text(json.dumps(proof, sort_keys=True) + '\n')
 
 
-def embed_preinst(control, *, require_location):
+def embed_preinst(control, *, require_location, require_dhcp):
     token = 'raise RuntimeError("Kura modem broker admission was not embedded")'
     preinst = control.read_text()
     if preinst.count(token) != 1:
         raise ValueError('Expected exactly one Networking admission script placeholder')
     helper = Path(__file__).with_name('verify-modem-broker.py').read_text()
-    gate = 'REQUIRE_LOCATION = True'
-    if helper.count(gate) != 1:
-        raise ValueError('Expected exactly one Networking modem location gate')
-    source = helper.replace(gate, f'REQUIRE_LOCATION = {require_location!r}').rstrip()
+    source = helper.rstrip()
+    for flag, enabled in (('REQUIRE_LOCATION', require_location), ('REQUIRE_DHCP', require_dhcp)):
+        gate = f'{flag} = True'
+        if source.count(gate) != 1:
+            raise ValueError(f'Expected exactly one Networking admission gate for {flag}')
+        source = source.replace(gate, f'{flag} = {enabled!r}')
     control.write_text(preinst.replace(token, source))
 
 
@@ -104,6 +106,10 @@ if __name__ == '__main__':
                      'org/eclipse/kura/internal/linux/systemd/net/dns/LinuxDnsServerSystemD.class',
                      b'kura_bind_outcomes.py')
     if args.dhcp_proof:
+        with ZipFile(args.modem_jar) as archive:
+            if (b'paired-outcome:apply:' not in archive.read('org/eclipse/kura/linux/net/dhcp/ManagedDhcpClient.class')
+                    or 'org/eclipse/kura/linux/net/util/PendingNetworkOperation.class' not in archive.namelist()):
+                raise ValueError('DHCP provider lacks its persistent sender or original-model query')
         write_cohort(args.modem_jar, args.dhcp_proof, 'org.eclipse.kura.linux.net', 'Dhcp',
                      'org/eclipse/kura/linux/net/dhcp/ManagedDhcpClient.class',
                      b'/opt/eclipse/kura/bin/kura_dhcp_service.py')
@@ -140,5 +146,6 @@ if __name__ == '__main__':
                 raise ValueError('The ModemManager GPS policy is missing the paired client')
         write_cohort(args.dhcp_nm_jar, args.modem_location_proof, 'org.eclipse.kura.nm', 'Modem-Location',
                      route + 'ModemResetClient.class', b'ready-gps')
-    embed_preinst(args.preinst, require_location=args.modem_location_proof is not None)
+    embed_preinst(args.preinst, require_location=args.modem_location_proof is not None,
+                  require_dhcp=args.dhcp_proof is not None)
     embed_firewall_maintenance(args.preinst.parent)
