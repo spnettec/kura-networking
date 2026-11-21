@@ -63,7 +63,10 @@ public abstract class AbstractLinuxFirewall {
                 this.portForwardRules = this.iptables.getPortForwardRules();
                 this.autoNatRules = this.iptables.getAutoNatRules();
                 this.natRules = this.iptables.getNatRules();
-                this.allowIcmp = true;
+                this.allowIcmp = this.iptables.allowIcmp();
+                replaceContents(this.additionalFilterRules, this.iptables.getAdditionalFilterRules());
+                replaceContents(this.additionalNatRules, this.iptables.getAdditionalNatRules());
+                replaceContents(this.additionalMangleRules, this.iptables.getAdditionalMangleRules());
                 logger.debug("initialize() :: Parsing current firewall configuration");
                 this.pendingAllowIcmp = null;
                 this.legacyModelAvailable = true;
@@ -554,7 +557,9 @@ public abstract class AbstractLinuxFirewall {
     }
 
     private static void replaceContents(Set<String> current, Set<String> next) {
-        current.clear();
-        current.addAll(next);
+        if (current != next) {
+            current.clear();
+            current.addAll(next);
+        }
     }
 }

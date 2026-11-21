@@ -14,13 +14,15 @@
 package org.eclipse.kura.linux.net.iptables;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.FileReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintWriter;
+import java.io.SequenceInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,6 +34,7 @@ import java.util.Set;
 
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.KuraIOException;
+import org.eclipse.kura.core.net.firewall.FloodingProtectionRules;
 import org.eclipse.kura.executor.Command;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.executor.CommandStatus;
@@ -42,6 +45,7 @@ import org.slf4j.LoggerFactory;
 public class IptablesConfig extends IptablesConfigConstants {
 
     private static final Logger logger = LoggerFactory.getLogger(IptablesConfig.class);
+    private static final int MODEL_LIMIT = 256 * 1024;
     private final ThreadLocal<Boolean> publishing = new ThreadLocal<>();
     private final Path installedRulesFile;
 
@@ -305,7 +309,7 @@ public class IptablesConfig extends IptablesConfigConstants {
     /** Pure rendering of the same complete writer used by saveKuraChains. */
     public String renderKuraChains() {
         String value = renderRules();
-        if (value.getBytes(StandardCharsets.UTF_8).length > 256 * 1024) {
+        if (value.getBytes(StandardCharsets.UTF_8).length > MODEL_LIMIT) {
             throw new IllegalStateException("RESOURCE_EXHAUSTED: legacy model ruleset");
         }
         return value;
@@ -795,14 +799,47 @@ public class IptablesConfig extends IptablesConfigConstants {
         List<NatPreroutingChainRule> natPreroutingChain = new ArrayList<>();
         List<NatPostroutingChainRule> natPostroutingChain = new ArrayList<>();
         List<FilterForwardChainRule> filterForwardChain = new ArrayList<>();
-        try (FileReader fr = new FileReader(getFirewallConfigFileName());
-                BufferedReader br = new BufferedReader(fr)) {
-            parseIptablesRules(natPreroutingChain, natPostroutingChain, filterForwardChain, br);
-            // ! done parsing !
+        try (var input = Files.newInputStream(iptablesFile.toPath())) {
+            byte[] prefix = input.readNBytes(MODEL_LIMIT + 1);
+            try (var reader = new BufferedReader(new InputStreamReader(
+                    new SequenceInputStream(new ByteArrayInputStream(prefix), input), StandardCharsets.UTF_8))) {
+                parseIptablesRules(natPreroutingChain, natPostroutingChain, filterForwardChain, reader);
+            }
             parsePortForwardingRules(natPreroutingChain, natPostroutingChain);
             parseIpForwardingRules(natPreroutingChain, natPostroutingChain, filterForwardChain);
+            if (prefix.length <= MODEL_LIMIT) {
+                restoreFloodingProtection(prefix);
+            }
         } catch (IOException e) {
             throw new KuraIOException(e, "restore() :: failed to read configuration file");
+        }
+    }
+
+    private void restoreFloodingProtection(byte[] saved) {
+        // Older files do not label the provider rules. Reconstruct each supported combination from
+        // packaged policy and parsed business rules. Adopt it only if the entire writer output matches.
+        boolean ipv6 = this instanceof IptablesConfigIPv6;
+        var preset = ipv6 ? FloodingProtectionRules.IPV6 : FloodingProtectionRules.IPV4;
+        IptablesConfig candidate = ipv6
+                ? new IptablesConfigIPv6(this.localRules, this.portForwardRules, this.autoNatRules, this.natRules,
+                        this.allowIcmp, null)
+                : new IptablesConfig(this.localRules, this.portForwardRules, this.autoNatRules, this.natRules,
+                        this.allowIcmp, null);
+        for (boolean flooding : List.of(false, true)) {
+            if (flooding) {
+                candidate.setAdditionalFilterRules(new LinkedHashSet<>(preset.filterRules()));
+                candidate.setAdditionalMangleRules(new LinkedHashSet<>(preset.mangleRules()));
+            }
+            for (boolean icmp : List.of(this.allowIcmp, !this.allowIcmp)) {
+                candidate.setAllowIcmp(icmp);
+                if (Arrays.equals(saved, candidate.renderRules().getBytes(StandardCharsets.UTF_8))) {
+                    this.allowIcmp = icmp;
+                    this.additionalFilterRules = candidate.additionalFilterRules;
+                    this.additionalNatRules = candidate.additionalNatRules;
+                    this.additionalMangleRules = candidate.additionalMangleRules;
+                    return;
+                }
+            }
         }
     }
 
