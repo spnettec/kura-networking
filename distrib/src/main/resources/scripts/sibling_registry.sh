@@ -57,7 +57,8 @@ update_sibling_registry() (
     # registry entry in its protected directory, preserving other hardlinks.
     if [ -f "${registry}" ]; then
         if [ "${action}" = remove ]; then
-            awk -v sibling="${sibling}" '$0 != sibling' "${registry}" > "${tmp}" || return 1
+            # Debian sed preserves the final newline status of every retained line.
+            LC_ALL=C sed "/^${sibling}$/d" "${registry}" > "${tmp}" || return 1
         else
             cat -- "${registry}" > "${tmp}" || return 1
         fi
@@ -81,5 +82,12 @@ update_sibling_registry() (
             [ "$?" = 1 ] || return 1
         fi
     fi
-    chown "0:${registry_group}" "${tmp}" && chmod "${registry_mode}" "${tmp}" && mv -fT -- "${tmp}" "${registry}"
+    chown "0:${registry_group}" "${tmp}" || return 1
+    if [ "${owner:-}" = 0 ]; then
+        # Mode bits alone cannot reproduce a site's POSIX ACL entries.
+        cp --attributes-only --preserve=mode -- "${registry}" "${tmp}" || return 1
+    else
+        chmod 644 "${tmp}" || return 1
+    fi
+    mv -fT -- "${tmp}" "${registry}"
 )
