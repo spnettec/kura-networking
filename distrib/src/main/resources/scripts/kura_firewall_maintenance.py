@@ -73,6 +73,8 @@ def complete_publication(fd, operation_id, scope):
     outcome = receipt.get('outcome')
     if (not isinstance(outcome, dict) or intent.get('schema') != 1 or receipt.get('schema') != 1
             or intent.get('operationId') != operation_id or intent.get('rootScope') != scope
+            or receipt.get('outcomeSha256') != hashlib.sha256(
+                json.dumps(outcome, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
             or receipt.get('intentSha256') != hashlib.sha256(intent_bytes).hexdigest()
             or not isinstance(intent.get('requestSha256'), str)
             or not re.fullmatch(r'[0-9a-f]{64}', intent['requestSha256'])
@@ -96,6 +98,19 @@ def publication_scope(info):
     return hashlib.sha256(json.dumps(binding, separators=(',', ':')).encode()).hexdigest()
 
 
+def pending_sender(state):
+    # lstat each directory before descending into service-owned state.
+    path = state / 'rules'
+    for directory in (path, path / 'publication-sender'):
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700:
+            return True
+    return os.path.lexists(path / 'publication-sender/pending')
+
+
 def pending_publication(directory=None):
     directory = directory or STATE.parent / 'publication'
     for path in (*reversed(directory.parents), directory):
@@ -105,6 +120,8 @@ def pending_publication(directory=None):
             return False
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o022:
             raise ValueError('Unsafe firewall publication directory')
+    if pending_sender(directory.parent):
+        return True
     fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDONLY)
     try:
         before = os.fstat(fd)

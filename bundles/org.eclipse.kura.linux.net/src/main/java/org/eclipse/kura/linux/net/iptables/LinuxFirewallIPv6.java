@@ -68,6 +68,7 @@ public class LinuxFirewallIPv6 extends AbstractLinuxFirewall {
         Path rulesFile = InstalledFirewallRules.select(IptablesConfigIPv6.FIREWALL_IPV6_CONFIG_FILE_NAME);
         this.iptables = new IptablesConfigIPv6(this.executorService, rulesFile);
         try {
+            recoverManagedPublication();
             File cfgFile = rulesFile.toFile();
             if (!cfgFile.exists()) {
                 IptablesConfig minimalConfig = new IptablesConfigIPv6(executorService, rulesFile);

@@ -100,7 +100,7 @@ final class PreparedFirewallRules implements AutoCloseable {
         access.setPermissions(previous.permissions());
     }
 
-    private void verifyTarget() throws IOException {
+    void verifyTarget() throws IOException {
         if (!this.parentKey.equals(directoryKey(this.target.getParent()))) {
             throw new IOException("Firewall rules directory changed while staging: " + this.target.getParent());
         }

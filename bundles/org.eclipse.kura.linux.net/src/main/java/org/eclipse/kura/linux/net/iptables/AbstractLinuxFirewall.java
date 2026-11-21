@@ -441,13 +441,14 @@ public abstract class AbstractLinuxFirewall {
             throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
+                String previous = previousManagedModel();
                 var nextFilter = new LinkedHashSet<>(filterRules);
                 var nextNat = new LinkedHashSet<>(natRules);
                 var nextMangle = new LinkedHashSet<>(mangleRules);
                 setIptablesRuleCategories(this.localRules, this.portForwardRules, this.autoNatRules, this.natRules);
                 setAdditionalCategories(nextFilter, nextNat, nextMangle);
                 try {
-                    publishRules(this.portForwardRules, this.autoNatRules, this.natRules);
+                    publishRules(this.portForwardRules, this.autoNatRules, this.natRules, previous);
                 } catch (KuraException | RuntimeException failure) {
                     setAdditionalCategories(this.additionalFilterRules, this.additionalNatRules, this.additionalMangleRules);
                     throw failure;
@@ -476,14 +477,33 @@ public abstract class AbstractLinuxFirewall {
         }
     }
 
+    final void recoverManagedPublication() throws KuraException {
+        try {
+            if (ManagedFirewallPublication.enabled()) {
+                new ManagedFirewallPublication(this.iptables).recover();
+            }
+        } catch (IOException failure) {
+            throw new KuraIOException(failure, "Could not reconcile the original firewall publication");
+        }
+    }
+
+    private String previousManagedModel() throws KuraException {
+        try {
+            return ManagedFirewallPublication.enabled() ? this.iptables.renderKuraChains() : null;
+        } catch (IOException failure) {
+            throw new KuraIOException(failure, "Invalid firewall publication setting");
+        }
+    }
+
     // Called under the ownership lease and model monitor. Only acknowledge a
     // new model once both kernel dispatch and durable file publication succeed.
     private void publishCandidate(Set<LocalRule> locals, Set<PortForwardRule> forwards,
             Set<NATRule> automatic, Set<NATRule> nat) throws KuraException {
+        String previous = previousManagedModel();
         setIptablesRuleCategories(locals, forwards, automatic, nat);
         setAdditionalCategories(this.additionalFilterRules, this.additionalNatRules, this.additionalMangleRules);
         try {
-            publishRules(forwards, automatic, nat);
+            publishRules(forwards, automatic, nat, previous);
         } catch (KuraException | RuntimeException failure) {
             setIptablesRuleCategories(this.localRules, this.portForwardRules, this.autoNatRules, this.natRules);
             throw failure;
@@ -494,13 +514,19 @@ public abstract class AbstractLinuxFirewall {
         this.natRules = nat;
     }
 
-    private void publishRules(Set<PortForwardRule> forwards, Set<NATRule> automatic, Set<NATRule> nat)
+    private void publishRules(Set<PortForwardRule> forwards, Set<NATRule> automatic, Set<NATRule> nat, String previous)
             throws KuraException {
         boolean requiresForwarding = forwards != null && !forwards.isEmpty() || nat != null && !nat.isEmpty()
                 || automatic != null && !automatic.isEmpty();
         try (var rules = this.iptables.prepareKuraChains()) {
-            applyRules(rules, requiresForwarding);
-            rules.publish();
+            if (previous == null) {
+                applyRules(rules, requiresForwarding);
+                rules.publish();
+            } else {
+                this.legacyModelAvailable = false;
+                new ManagedFirewallPublication(this.iptables).publish(rules, previous,
+                        requiresForwarding ? Path.of(getIpForwardFileName()) : null);
+            }
         } catch (IOException e) {
             throw new KuraIOException(e, "Could not stage or publish firewall rules at "
                     + this.iptables.getFirewallConfigFileName());

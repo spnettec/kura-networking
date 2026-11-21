@@ -71,6 +71,7 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
         Path rulesFile = InstalledFirewallRules.select(IptablesConfigConstants.FIREWALL_CONFIG_FILE_NAME);
         this.iptables = new IptablesConfig(this.executorService, rulesFile);
         try {
+            recoverManagedPublication();
             File cfgFile = rulesFile.toFile();
             if (!cfgFile.exists()) {
                 IptablesConfig minimalConfig = new IptablesConfig(executorService, rulesFile);
