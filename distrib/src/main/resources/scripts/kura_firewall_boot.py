@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -268,6 +269,24 @@ def restore_tables(raw):
     return tables or CLASSIC_TABLES.copy()
 
 
+def requests_forwarding(raw):
+    # Restore files use double quotes for arguments. An example in a comment,
+    # match value or chain declaration cannot select a forwarding chain.
+    for line in raw.split(b'\n'):
+        if b'forward-kura' not in line or not line.lstrip().startswith((b'-', b'[')):
+            continue
+        tokens = shlex.shlex(line.decode('latin-1'), posix=True)
+        tokens.whitespace_split = True
+        tokens.commenters = ''
+        tokens.quotes = '"'
+        for token in tokens:
+            if token in ('-A', '--append'):
+                if next(tokens, '').startswith('forward-kura'):
+                    return True
+                break
+    return False
+
+
 def restore_family(binary, raw, directory):
     subprocess.run([binary], input=raw, env=ENVIRONMENT, stdout=sys.stderr, check=True, timeout=30,
                    pass_fds=(directory,))
@@ -382,7 +401,7 @@ def restore(profile):
     for _, binary, _, raw in operations:
         subprocess.run([binary, '--test'], input=raw, env=ENVIRONMENT, stdout=sys.stderr, check=True, timeout=30)
     original = tuple((None, item[1]) if item is not None else None for item in captured)
-    forwarding = tuple('1' if item and b'-A forward-kura' in item[0] else '0' for item in captured)
+    forwarding = tuple('1' if item and requests_forwarding(item[0]) else '0' for item in captured)
     with boot_state(bool(operations) or profile == 'networking') as directory:
         if snapshots(metadata_only=True) != original:
             raise ValueError('Site firewall inputs changed during boot preflight')

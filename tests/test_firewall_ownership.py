@@ -47,7 +47,7 @@ class FirewallPackageMaintenance(unittest.TestCase):
 class FirewallBootPreflight(unittest.TestCase):
     def setUp(self):
         # Isolate the command boundary. The Linux fixture separately checks real Root files.
-        self.input = ((b"example -A forward-kura", (1,)), (b"example", (2,)))
+        self.input = ((b"*filter\n:forward-kura - [0:0]\n-A forward-kura -j RETURN\nCOMMIT\n", (1,)), (b"example", (2,)))
         self.metadata = tuple((None, item[1]) for item in self.input)
         self.enterContext(patch.object(firewall_boot.shutil, "which",
                                        side_effect=lambda program, **kwargs: "/usr/sbin/" + program))
@@ -86,6 +86,17 @@ class FirewallBootPreflight(unittest.TestCase):
                           ["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-save"]], args)
         self.assertEqual([self.input[0][0], self.input[1][0]] * 2,
                          [call.kwargs["input"] for call in self.commands.call_args_list if "input" in call.kwargs])
+
+    def test_only_an_append_to_a_forwarding_chain_requests_forwarding(self):
+        site = (b'# Example: -A forward-kura -j ACCEPT\n'
+                b'-A INPUT -m comment --comment "see -A forward-kura" -j RETURN\n'
+                b'-I INPUT -m comment --comment "-A forward-kura" -j RETURN\n'
+                b':forward-kura - [0:0]\n-A FORWARD -j forward-kura\n')
+        self.assertFalse(firewall_boot.requests_forwarding(site))
+        for rule in (b'-A forward-kura-ipf -j RETURN', b'[1:84] -A forward-kura-pf -j RETURN',
+                     b'-p tcp -A forward-kura -j RETURN', b'--append "forward-kura" -j RETURN'):
+            with self.subTest(rule=rule):
+                self.assertTrue(firewall_boot.requests_forwarding(site + rule))
 
     def test_rejection_of_ipv6_never_writes_valid_ipv4(self):
         self.commands.side_effect = [None, subprocess.CalledProcessError(1, ["ip6tables-restore", "--test"])]
