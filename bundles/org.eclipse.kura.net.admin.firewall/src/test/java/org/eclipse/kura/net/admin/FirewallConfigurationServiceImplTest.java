@@ -135,12 +135,7 @@ public class FirewallConfigurationServiceImplTest {
 
         svc.activate(componentContext, properties);
 
-        verify(lfMock).deleteAllLocalRules();
-        verify(lfMock).addLocalRules(localRules);
-        verify(lfMock).deleteAllPortForwardRules();
-        verify(lfMock).addPortForwardRules(portForwardRules);
-        verify(lfMock).deleteAllNatRules();
-        verify(lfMock).addNatRules(natRules);
+        verify(lfMock).replaceConfiguredRules(localRules, portForwardRules, natRules);
     }
 
     @Test
@@ -393,7 +388,7 @@ public class FirewallConfigurationServiceImplTest {
         LinuxFirewall linuxFirewall = mock(LinuxFirewall.class);
         doThrow(new KuraException(KuraErrorCode.CONFIGURATION_ERROR))
                 .when(linuxFirewall)
-                .addLocalRules(anyList());
+                .replaceConfiguredRules(anyList(), anyList(), anyList());
         FirewallConfigurationServiceImpl svc = new FirewallConfigurationServiceImpl() {
 
             @Override
@@ -412,11 +407,8 @@ public class FirewallConfigurationServiceImplTest {
         svc.activate(componentContext, properties);
         svc.updated(properties);
 
-        // A local-rules failure must not suppress later rule families or change events.
-        verify(linuxFirewall, times(2)).addPortForwardRules(anyList());
-        verify(linuxFirewall, times(2)).addNatRules(anyList());
-        verify(linuxFirewall, times(2)).addLocalRules(anyList());
-        verify(eventAdminMock, times(2)).postEvent(any());
+        verify(linuxFirewall, times(2)).replaceConfiguredRules(anyList(), anyList(), anyList());
+        verify(eventAdminMock, org.mockito.Mockito.never()).postEvent(any());
     }
 
     @Test
@@ -474,12 +466,7 @@ public class FirewallConfigurationServiceImplTest {
         List<NATRule> natRules = new ArrayList<>();
         natRules.add(new NATRule("wlan0", "eth0", "tcp", null, "10.10.1.0/24", true, RuleType.IP_FORWARDING));
 
-        verify(linuxFirewall, times(2)).deleteAllLocalRules();
-        verify(linuxFirewall, times(2)).addLocalRules(localRules);
-        verify(linuxFirewall, times(2)).deleteAllPortForwardRules();
-        verify(linuxFirewall, times(2)).addPortForwardRules(portForwardRules);
-        verify(linuxFirewall, times(2)).deleteAllNatRules();
-        verify(linuxFirewall, times(2)).addNatRules(natRules);
+        verify(linuxFirewall, times(2)).replaceConfiguredRules(localRules, portForwardRules, natRules);
         verify(eventAdminMock, times(2)).postEvent(any());
     }
 
@@ -538,10 +525,8 @@ public class FirewallConfigurationServiceImplTest {
                 null,
                 null));
 
-        verify(linuxFirewall).deleteAllLocalRules();
-        verify(linuxFirewall).addLocalRules(expectedLocalRules);
-        verify(linuxFirewall, org.mockito.Mockito.never()).deleteAllPortForwardRules();
-        verify(linuxFirewall, org.mockito.Mockito.never()).deleteAllNatRules();
+        verify(linuxFirewall).replaceConfiguredRules(expectedLocalRules, null, null);
+        org.mockito.Mockito.verifyNoMoreInteractions(linuxFirewall);
     }
 
     @Test
@@ -608,10 +593,8 @@ public class FirewallConfigurationServiceImplTest {
                 .permittedNetwork("172.16.0.100")
                 .permittedNetworkMask(32));
 
-        verify(linuxFirewall).deleteAllPortForwardRules();
-        verify(linuxFirewall).addPortForwardRules(expectedPortForwardRules);
-        verify(linuxFirewall, org.mockito.Mockito.never()).deleteAllLocalRules();
-        verify(linuxFirewall, org.mockito.Mockito.never()).deleteAllNatRules();
+        verify(linuxFirewall).replaceConfiguredRules(null, expectedPortForwardRules, null);
+        org.mockito.Mockito.verifyNoMoreInteractions(linuxFirewall);
     }
 
     @Test
@@ -669,9 +652,7 @@ public class FirewallConfigurationServiceImplTest {
         expectedNatRules.add(
                 new NATRule("eth0", "eth1", "tcp", "172.16.0.1/32", "172.16.0.2/32", true, RuleType.IP_FORWARDING));
 
-        verify(linuxFirewall).deleteAllNatRules();
-        verify(linuxFirewall).addNatRules(expectedNatRules);
-        verify(linuxFirewall, org.mockito.Mockito.never()).deleteAllLocalRules();
-        verify(linuxFirewall, org.mockito.Mockito.never()).deleteAllPortForwardRules();
+        verify(linuxFirewall).replaceConfiguredRules(null, null, expectedNatRules);
+        org.mockito.Mockito.verifyNoMoreInteractions(linuxFirewall);
     }
 }

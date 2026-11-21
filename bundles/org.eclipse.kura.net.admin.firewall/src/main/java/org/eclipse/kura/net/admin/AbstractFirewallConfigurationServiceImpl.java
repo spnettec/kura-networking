@@ -89,22 +89,13 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
 
         FirewallConfiguration firewallConfiguration = buildFirewallConfigurationFromProperties(properties);
         try {
-            setFirewallOpenPortConfiguration(firewallConfiguration.getOpenPortConfigs());
+            this.firewall.replaceConfiguredRules(localRules(firewallConfiguration.getOpenPortConfigs()),
+                    portForwardRules(firewallConfiguration.getPortForwardConfigs()),
+                    natRules(firewallConfiguration.getNatConfigs()));
         } catch (KuraException e) {
-            logger.error("Failed to set Firewall Open Ports Configuration", e);
+            logger.error("Failed to apply firewall configuration", e);
+            return;
         }
-        try {
-            setFirewallPortForwardingConfiguration(firewallConfiguration.getPortForwardConfigs());
-        } catch (KuraException e) {
-            logger.error("Failed to set Firewall Port Forwarding Configuration", e);
-        }
-        try {
-            setFirewallNatConfiguration(firewallConfiguration.getNatConfigs());
-        } catch (KuraException e) {
-            logger.error("Failed to set Firewall NAT Configuration", e);
-        }
-
-        // raise the event because there was a change
         this.eventAdmin.postEvent(new FirewallConfigurationChangeEvent(properties));
     }
 
@@ -124,7 +115,7 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
 
     protected abstract Tocd getDefinition();
 
-    public FirewallConfiguration getFirewallConfiguration() throws KuraException {
+    public synchronized FirewallConfiguration getFirewallConfiguration() throws KuraException {
         FirewallOwnership.requireLegacyWriter();
         logger.debug("getting the firewall configuration");
 
@@ -211,13 +202,13 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
         }
     }
 
-    public void setFirewallOpenPortConfiguration(
+    public synchronized void setFirewallOpenPortConfiguration(
             List<FirewallOpenPortConfigIP<? extends IPAddress>> firewallConfiguration) throws KuraException {
         FirewallOwnership.requireLegacyWriter();
+        this.firewall.replaceConfiguredRules(localRules(firewallConfiguration), null, null);
+    }
 
-        logger.debug("setFirewallOpenPortConfiguration() :: Deleting local rules");
-        deleteAllLocalRules();
-
+    private List<LocalRule> localRules(List<FirewallOpenPortConfigIP<? extends IPAddress>> firewallConfiguration) throws KuraException {
         ArrayList<LocalRule> localRules = new ArrayList<>();
         for (FirewallOpenPortConfigIP<? extends IPAddress> openPortEntry : firewallConfiguration) {
             try {
@@ -239,21 +230,20 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
                 }
                 localRules.add(localRule);
             } catch (Exception e) {
-                logger.error("setFirewallOpenPortConfiguration() :: Failed to add local rule for: {}",
-                        openPortEntry.getPort(), e);
+                throw new KuraException(KuraErrorCode.INVALID_PARAMETER, e);
             }
         }
 
-        addLocalRules(localRules);
+        return localRules;
     }
 
-    public void setFirewallPortForwardingConfiguration(
+    public synchronized void setFirewallPortForwardingConfiguration(
             List<FirewallPortForwardConfigIP<? extends IPAddress>> firewallConfiguration) throws KuraException {
         FirewallOwnership.requireLegacyWriter();
+        this.firewall.replaceConfiguredRules(null, portForwardRules(firewallConfiguration), null);
+    }
 
-        logger.debug("setFirewallPortForwardingConfiguration() :: Deleting port forward rules");
-        deleteAllPortForwardRules();
-
+    private List<PortForwardRule> portForwardRules(List<FirewallPortForwardConfigIP<? extends IPAddress>> firewallConfiguration) throws KuraException {
         ArrayList<PortForwardRule> portForwardRules = new ArrayList<>();
         for (FirewallPortForwardConfigIP<? extends IPAddress> portForwardEntry : firewallConfiguration) {
             logger.debug("setFirewallPortForwardingConfiguration() :: Adding port forward rule for: {}",
@@ -273,12 +263,11 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
                         .sourcePortRange(portForwardEntry.getSourcePortRange());
                 portForwardRules.add(portForwardRule);
             } catch (Exception e) {
-                logger.error("setFirewallPortForwardingConfiguration() :: Failed to add port forward rule for: {}",
-                        portForwardEntry.getInPort(), e);
+                throw new KuraException(KuraErrorCode.INVALID_PARAMETER, e);
             }
         }
 
-        addPortForwardRules(portForwardRules);
+        return portForwardRules;
     }
 
     private String convertNetworkPairToString(NetworkPair<? extends IPAddress> permittedNetwork)
@@ -291,11 +280,12 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
         }
     }
 
-    public void setFirewallNatConfiguration(List<FirewallNatConfig> natConfigs) throws KuraException {
+    public synchronized void setFirewallNatConfiguration(List<FirewallNatConfig> natConfigs) throws KuraException {
         FirewallOwnership.requireLegacyWriter();
+        this.firewall.replaceConfiguredRules(null, null, natRules(natConfigs));
+    }
 
-        deleteAllNatRules();
-
+    private List<NATRule> natRules(List<FirewallNatConfig> natConfigs) throws KuraException {
         ArrayList<NATRule> natRules = new ArrayList<>();
         for (FirewallNatConfig natConfig : natConfigs) {
             NATRule natRule = new NATRule(natConfig.getSourceInterface(), natConfig.getDestinationInterface(),
@@ -304,7 +294,7 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
             natRules.add(natRule);
         }
 
-        addNatRules(natRules);
+        return natRules;
     }
 
     protected void addLocalRules(ArrayList<LocalRule> localRules) throws KuraException {

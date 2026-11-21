@@ -76,7 +76,7 @@ public class AbstractLinuxFirewallTest {
         when(this.mockIptablesConfig.prepareKuraChains()).thenThrow(new NoSuchFileException("missing"));
 
         assertThrows(KuraIOException.class, this.firewall::enable);
-        verify(this.mockIptablesConfig, never()).applyCheckedKuraChains(true);
+        verify(this.mockIptablesConfig, never()).applyKuraChains(true);
         assertThrows(UnsupportedOperationException.class, () -> this.firewall.observeModel("ipv4"));
     }
 
@@ -85,11 +85,39 @@ public class AbstractLinuxFirewallTest {
         var staged = mock(PreparedFirewallRules.class);
         when(this.mockIptablesConfig.prepareKuraChains()).thenReturn(staged);
         org.mockito.Mockito.doThrow(new KuraIOException("kernel failure"))
-                .when(this.mockIptablesConfig).applyCheckedKuraChains(true);
+                .when(this.mockIptablesConfig).applyKuraChains(true);
 
         assertThrows(KuraIOException.class, this.firewall::enable);
         verify(staged, never()).publish();
         verify(staged).close();
+        assertThrows(UnsupportedOperationException.class, () -> this.firewall.observeModel("ipv4"));
+    }
+
+    @Test
+    void refusedReplacementRetainsOriginalModelBeforeKernelDispatch() throws Exception {
+        this.firewall.enable();
+        var original = this.firewall.observeModel("ipv4");
+        Files.delete(this.directory.resolve("ip_forward"));
+        clearInvocations(this.mockIptablesConfig);
+
+        assertThrows(KuraIOException.class, () -> this.firewall.replaceConfiguredRules(List.of(newLocalRule(4040)),
+                List.of(), List.of(newNatRule("eth0", "eth1"))));
+
+        verify(this.mockIptablesConfig, never()).applyKuraChains(true);
+        assertEquals(original, this.firewall.observeModel("ipv4"));
+        assertTrue(this.firewall.getLocalRules().isEmpty());
+    }
+
+    @Test
+    void failedKernelReplacementCannotAttestOriginalOrProposedModel() throws Exception {
+        this.firewall.enable();
+        org.mockito.Mockito.doThrow(new KuraIOException("kernel dispatch failed"))
+                .when(this.mockIptablesConfig).applyKuraChains(true);
+
+        assertThrows(KuraIOException.class,
+                () -> this.firewall.replaceConfiguredRules(List.of(newLocalRule(4040)), null, null));
+
+        assertTrue(this.firewall.getLocalRules().isEmpty());
         assertThrows(UnsupportedOperationException.class, () -> this.firewall.observeModel("ipv4"));
     }
 
@@ -102,7 +130,7 @@ public class AbstractLinuxFirewallTest {
 
         assertThrows(KuraIOException.class, this.firewall::enable);
 
-        verify(this.mockIptablesConfig, never()).applyCheckedKuraChains(true);
+        verify(this.mockIptablesConfig, never()).applyKuraChains(true);
         verify(staged, never()).publish();
         verify(staged).close();
     }
@@ -114,7 +142,7 @@ public class AbstractLinuxFirewallTest {
         doAnswer(invocation -> {
             assertEquals("0", Files.readString(control).strip());
             throw new KuraIOException("kernel failure");
-        }).when(this.mockIptablesConfig).applyCheckedKuraChains(true);
+        }).when(this.mockIptablesConfig).applyKuraChains(true);
 
         assertThrows(KuraIOException.class, this.firewall::enable);
         assertEquals("0", Files.readString(control).strip());
@@ -128,7 +156,7 @@ public class AbstractLinuxFirewallTest {
         doAnswer(invocation -> {
             Files.writeString(control, "0");
             return null;
-        }).when(this.mockIptablesConfig).applyCheckedKuraChains(true);
+        }).when(this.mockIptablesConfig).applyKuraChains(true);
         var staged = mock(PreparedFirewallRules.class);
         when(this.mockIptablesConfig.prepareKuraChains()).thenReturn(staged);
         doAnswer(invocation -> {
@@ -209,7 +237,7 @@ public class AbstractLinuxFirewallTest {
 
         clearInvocations(this.mockIptablesConfig);
         whenBlockingAllPorts();
-        verify(this.mockIptablesConfig).applyCheckedKuraChains(true);
+        verify(this.mockIptablesConfig).applyKuraChains(true);
 
         thenAllRuleSetsAreEmpty();
     }
@@ -220,7 +248,7 @@ public class AbstractLinuxFirewallTest {
         givenExistingAutoNatRule();
         clearInvocations(this.mockIptablesConfig);
         this.firewall.unblockAllPorts();
-        verify(this.mockIptablesConfig).applyCheckedKuraChains(true);
+        verify(this.mockIptablesConfig).applyKuraChains(true);
         thenAllRuleSetsAreEmpty();
     }
 

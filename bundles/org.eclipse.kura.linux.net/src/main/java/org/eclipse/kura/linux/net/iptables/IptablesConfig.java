@@ -440,14 +440,14 @@ public class IptablesConfig extends IptablesConfigConstants {
 
     void applyInitialRules() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy(); var rules = prepareKuraChains()) {
-            applyCheckedKuraChains(false);
+            checkKernelTables();
+            applyKuraChains(false);
         } catch (IOException e) {
             throw new KuraIOException(e, "Could not stage initial firewall rules for " + getFirewallConfigFileName());
         }
     }
 
-    void applyCheckedKuraChains(boolean replace) throws KuraException {
-        checkKernelTables();
+    void applyKuraChains(boolean replace) throws KuraException {
         this.publishing.set(true);
         try {
             if (replace) {
