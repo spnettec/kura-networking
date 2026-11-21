@@ -134,19 +134,6 @@ def boot_state(required):
             os.fsync(parent)
         finally:
             os.close(parent)
-        # The native worker holds this same boot-directory lock through dispatch.
-        # Inspect its exclusive journal before beginning a legacy restore.
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        try:
-            from kura_firewall_maintenance import pending_publication, pending_sender
-        finally:
-            sys.path.pop(0)
-        history = STATE.parent / 'publication'
-        if pending_publication(history):
-            pending = saved_record('pending.json', fd)
-            if (pending_sender(history.parent) or not resume_staged_receipt(fd, history, pending)
-                    or pending_publication(history)):
-                raise ValueError('Original firewall publication is pending')
         yield fd
     finally:
         os.close(fd)
@@ -374,7 +361,22 @@ def read_confirmed_models(selected):
         os.close(folder)
 
 
-def resume_staged_receipt(directory, history, pending):
+def check_publication_history(directory, binding):
+    # The boot directory remains locked through both admission and dispatch.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from kura_firewall_maintenance import pending_publication, pending_sender
+    finally:
+        sys.path.pop(0)
+    history = STATE.parent / 'publication'
+    if pending_publication(history):
+        pending = saved_record('pending.json', directory)
+        if (pending_sender(history.parent) or not resume_staged_receipt(directory, history, pending, binding)
+                or pending_publication(history)):
+            raise ValueError('Original firewall publication is pending')
+
+
+def resume_staged_receipt(directory, history, pending, binding):
     # Only the exact native operation attested by this still-issued boot step may promote
     # its staged receipt. A missing receipt or a foreign Root never reaches a new dispatch.
     if not isinstance(pending, dict) or pending.get('issued') not in ('confirmed-ipv4', 'confirmed-ipv6'):
@@ -386,13 +388,13 @@ def resume_staged_receipt(directory, history, pending):
         raise ValueError('Invalid staged boot publication ID')
     if not os.path.lexists(history / (operation + '.staged')):
         return False
-    binding = pending['binding']
-    if (binding['root'] != identity(Path('/').stat()) or binding['state'] != identity(os.fstat(directory))
-            or binding['namespace'] != identity(Path('/proc/self/ns/net').stat())
-            or binding['bootId'] != Path('/proc/sys/kernel/random/boot_id').read_text().strip()):
-        raise ValueError('Pending boot receipt belongs to another installation or namespace')
-    model = read_confirmed_models({family: binding['confirmed']['models'][family]})[name]
-    confirmed_step(directory, pending, name, model, receipt=True)
+    recorded = pending['binding']
+    confirmed = recorded.get('confirmed')
+    if (binding.get('profile') != 'networking' or confirmed is None
+            or recorded != dict(binding, confirmed=confirmed)):
+        raise ValueError('Staged boot receipt belongs to different startup inputs or tools')
+    models = read_confirmed_models(confirmed['models'])
+    confirmed_step(directory, pending, name, models[name], receipt=True)
     return True
 
 
@@ -528,6 +530,9 @@ def restore(profile):
             reader = tool_binding(NATIVE_READER) if NATIVE_READER.exists() else None
             if reader is not None:
                 binding['nativeReader'] = reader
+            if profile == 'networking':
+                binding['standard'] = standard_binding()
+            check_publication_history(directory, binding)
             claims = {family: set() for family in FAMILIES}
             for name, _, _, raw in operations:
                 # The restore parser has already accepted these inputs. Restrict
@@ -537,8 +542,7 @@ def restore(profile):
                       partial(kernel_digest, saver, claims[name], reader)) for name, binary, saver, raw in operations]
             native = {}
             if profile == 'networking':
-                standard = standard_binding()
-                binding['standard'] = standard
+                standard = binding['standard']
                 for tables in claims.values():
                     tables.update(CLASSIC_TABLES if standard.get('extension') else ('filter', 'nat', 'mangle'))
                 steps.append((STANDARD, partial(configure_standard, standard, forwarding),

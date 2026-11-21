@@ -63,6 +63,7 @@ class FirewallBootPreflight(unittest.TestCase):
         self.addCleanup(os.close, self.directory)
         self.enterContext(patch.object(firewall_boot, "STATE", temporary))
         self.enterContext(patch.object(firewall_boot, "boot_state", side_effect=lambda _: nullcontext(self.directory)))
+        self.enterContext(patch.object(firewall_boot, "check_publication_history"))
         # These fixtures need neither a system Root nor its file ownership.
         def read_test_record(name, directory):
             self.assertEqual(self.directory, directory)
@@ -74,6 +75,22 @@ class FirewallBootPreflight(unittest.TestCase):
         self.standard = {"readbacks": [["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-save"]]}
         self.enterContext(patch.object(firewall_boot, "standard_binding", return_value=self.standard))
         self.enterContext(patch.object(firewall_boot, "FORWARDING", ()))
+
+    def test_staged_receipt_requires_the_original_release_profile_and_site(self):
+        op = "079dfb8b-3641-4a0e-ae81-40ccea03bfc8"
+        binding = {"profile": "networking", "nativeReader": ["worker", "original"], "inputs": [None, None]}
+        pending = {"issued": "confirmed-ipv4", "nativeIds": {"ipv4": op},
+                   "binding": dict(binding, confirmed={"models": {"ipv4": "5" * 64}})}
+        with tempfile.TemporaryDirectory() as name:
+            history = Path(name)
+            (history / (op + ".staged")).touch()
+            for change in ({"profile": "firewall-only"}, {"nativeReader": ["worker", "updated"]},
+                           {"inputs": [None, "site"]}):
+                with self.subTest(change=change), patch.object(firewall_boot, "confirmed_step") as worker:
+                    with self.assertRaisesRegex(ValueError, "different startup inputs or tools"):
+                        firewall_boot.resume_staged_receipt(self.directory, history, pending, binding | change)
+                    worker.assert_not_called()
+                    self.assertTrue((history / (op + ".staged")).is_file())
 
     def test_receipt_lookup_refuses_forwarding_drift_before_contacting_worker(self):
         pending = {"nativeForwarding": ["0", "0"]}
