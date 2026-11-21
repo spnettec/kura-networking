@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -206,7 +207,9 @@ public class AbstractLinuxFirewallTest {
         givenExistingLocalPortForwardAndNatRules();
         givenExistingAutoNatRule();
 
+        clearInvocations(this.mockIptablesConfig);
         whenBlockingAllPorts();
+        verify(this.mockIptablesConfig).applyCheckedKuraChains(true);
 
         thenAllRuleSetsAreEmpty();
     }
@@ -215,7 +218,9 @@ public class AbstractLinuxFirewallTest {
     public void legacyUnblockAllPortsResetsRules() throws Exception {
         givenExistingLocalPortForwardAndNatRules();
         givenExistingAutoNatRule();
+        clearInvocations(this.mockIptablesConfig);
         this.firewall.unblockAllPorts();
+        verify(this.mockIptablesConfig).applyCheckedKuraChains(true);
         thenAllRuleSetsAreEmpty();
     }
 

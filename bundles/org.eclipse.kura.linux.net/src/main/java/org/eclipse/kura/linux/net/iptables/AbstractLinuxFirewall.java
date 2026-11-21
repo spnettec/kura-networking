@@ -384,11 +384,21 @@ public abstract class AbstractLinuxFirewall {
     }
 
     private void deleteAllRules() throws KuraException {
-        deleteAllLocalRules();
-        deleteAllPortForwardRules();
-        deleteAllAutoNatRules();
-        deleteAllNatRules();
-        update();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            synchronized (lock) {
+                this.localRules.clear();
+                if (this.portForwardRules != null) {
+                    this.portForwardRules.clear();
+                }
+                if (this.autoNatRules != null) {
+                    this.autoNatRules.clear();
+                }
+                if (this.natRules != null) {
+                    this.natRules.clear();
+                }
+                update();
+            }
+        }
     }
 
     private void applyRules() throws KuraException {
