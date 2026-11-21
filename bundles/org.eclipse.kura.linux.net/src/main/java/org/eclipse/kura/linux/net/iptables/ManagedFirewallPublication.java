@@ -101,7 +101,7 @@ final class ManagedFirewallPublication {
         }
     }
 
-    void publish(PreparedFirewallRules staged, String previous, Path forwarding) throws IOException {
+    void publish(PreparedFirewallRules staged, String previous, Path forwarding, Runnable onDispatch) throws IOException {
         try (var sender = new PendingNetworkOperation(this.directory, RECORD_LIMIT)) {
             if (sender.pending() != null) {
                 throw new IOException("An original firewall operation requires reconciliation");
@@ -143,6 +143,7 @@ final class ManagedFirewallPublication {
                 byte[] intent = bytes(record);
                 staged.verifyTarget();
                 sender.begin(intent);
+                onDispatch.run();
                 var outcome = socket.exchange(bytes(token));
                 terminal(outcome, token, sender, intent);
                 staged.publish();

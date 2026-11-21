@@ -523,9 +523,9 @@ public abstract class AbstractLinuxFirewall {
                 applyRules(rules, requiresForwarding);
                 rules.publish();
             } else {
-                this.legacyModelAvailable = false;
                 new ManagedFirewallPublication(this.iptables).publish(rules, previous,
-                        requiresForwarding ? Path.of(getIpForwardFileName()) : null);
+                        requiresForwarding ? Path.of(getIpForwardFileName()) : null,
+                        () -> this.legacyModelAvailable = false);
             }
         } catch (IOException e) {
             throw new KuraIOException(e, "Could not stage or publish firewall rules at "
