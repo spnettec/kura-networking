@@ -131,6 +131,7 @@ final class ManagedFirewallPublication {
                 transition.addProperty("before", "1".equals(value));
                 transition.add("namespace", namespace);
                 request.add("forwarding", transition);
+                request.addProperty("restoreForwardingOnBoot", true);
             }
             request.addProperty("operationId", UUID.randomUUID().toString());
             request.addProperty("rootScope", scope());
@@ -178,6 +179,10 @@ final class ManagedFirewallPublication {
         if ("REJECTED".equals(state)) {
             sender.finish(intent);
             throw new IOException("The kernel rejected the original firewall transaction");
+        }
+        if (request.has("restoreForwardingOnBoot") && request.get("restoreForwardingOnBoot").getAsBoolean()
+                && !field(request.getAsJsonObject("forwarding"), "family").equals(field(result, "approvedBootFamily"))) {
+            throw new IOException("Missing original boot forwarding approval");
         }
         if (request.has("forwarding") && !(result.has("forwardingEnabled")
                 && result.get("forwardingEnabled").isJsonPrimitive()

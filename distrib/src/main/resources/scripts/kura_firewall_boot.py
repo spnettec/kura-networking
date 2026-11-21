@@ -328,7 +328,16 @@ def confirmed_inputs(captured):
     selected = {family: tip['models'][family] for family, _ in missing if family in tip['models']}
     if not selected:
         return None, {}
-    return dict(rootScope=tip['rootScope'], models=selected), read_confirmed_models(selected)
+    binding = dict(rootScope=tip['rootScope'], models=selected)
+    grants = tip.get('forwarding', {})
+    if not isinstance(grants, dict) or not grants.keys() <= tip['models'].keys():
+        raise ValueError('Unpaired boot forwarding approval')
+    routing = {family: grants[family] for family in selected if family in grants}
+    if routing:
+        if not all(isinstance(op, str) and str(uuid.UUID(op)) == op for op in routing.values()):
+            raise ValueError('Invalid original forwarding approval')
+        binding['forwarding'] = routing
+    return binding, read_confirmed_models(selected)
 
 
 def read_confirmed_models(selected):
@@ -399,18 +408,30 @@ def resume_staged_receipt(directory, history, pending, binding):
 
 
 def confirmed_step(directory, pending, name, model, *, receipt):
-    if [path.read_text().strip() for path in FORWARDING] != pending['nativeForwarding']:
-        raise ValueError('Forwarding state changed during the original boot publication')
     family = name.removeprefix('confirmed-')
-    scope = pending['binding']['confirmed']['rootScope']
+    confirmed = pending['binding']['confirmed']
+    scope = confirmed['rootScope']
     operation = pending['nativeIds'][family]
     request = dict(schema=1, rootScope=scope, operationId=operation,
                    changes=[dict(family=family, previous=model, candidate=model)])
+    expected = list(pending['nativeForwarding'])
+    if len(expected) != 2 or any(value not in ('0', '1') for value in expected):
+        raise ValueError('Invalid original forwarding state')
+    source = confirmed.get('forwarding', {}).get(family)
+    if source is not None:
+        index = ('ipv4', 'ipv6').index(family)
+        request.update(schema=2, bootForwardingSource=source, forwarding=dict(
+            family=family, namespace=pending['binding']['namespace'], before=expected[index] == '1'))
+        if receipt:
+            expected[index] = '1'
+    if [path.read_text().strip() for path in FORWARDING] != expected:
+        raise ValueError('Forwarding state changed during the original boot publication')
     raw = json.dumps(request, separators=(',', ':')).encode()
     mode = '--boot-receipt' if receipt else '--boot-step'
     result = json.loads(subprocess.check_output([NATIVE_READER, mode, str(directory)], input=raw+b'\n',
                                                 pass_fds=(directory,), env=ENVIRONMENT, timeout=40))
     if (result.get('state') not in ('APPLIED', 'UNCHANGED') or result.get('operationId') != operation
+            or (source is not None and result.get('forwardingEnabled') is not True)
             or result.get('rootScope') != scope or result.get('requestSha256') != sha256(raw).hexdigest()):
         raise ValueError(f'Unresolved original boot publication {operation}')
     return result
@@ -553,6 +574,9 @@ def restore(profile):
                     readback = partial(standard_digest, standard, claims, reader)
                     steps.extend((name, None, readback) for name in native)
             restore_and_record(directory, binding, steps, native)
+            if profile == 'networking' and selected and selected.get('forwarding'):
+                forwarding = tuple('1' if family in selected['forwarding'] else value
+                                   for family, value in zip(('ipv4', 'ipv6'), forwarding, strict=True))
     return ' '.join(forwarding)
 
 
