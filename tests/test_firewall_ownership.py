@@ -78,7 +78,8 @@ class FirewallBootPreflight(unittest.TestCase):
         self.assertEqual("1 0", firewall_boot.restore("networking"))
         args = [call.args[0] for call in self.commands.call_args_list]
         self.assertEqual([["/usr/sbin/iptables-restore", "--test"],
-                          ["/usr/sbin/ip6tables-restore", "--test"], ["/usr/sbin/iptables-restore"],
+                          ["/usr/sbin/ip6tables-restore", "--test"], ["/usr/sbin/iptables-save"],
+                          ["/usr/sbin/ip6tables-save"], ["/usr/sbin/iptables-restore"],
                           ["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-restore"], ["/usr/sbin/ip6tables-save"],
                           ["/bin/bash", firewall_boot.LAUNCHER, "--configure", "1", "0"],
                           ["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-save"]], args)
@@ -97,6 +98,19 @@ class FirewallBootPreflight(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inputs changed"):
             firewall_boot.restore("firewall-only")
         self.assertEqual(2, self.commands.call_count)
+
+    def test_incomplete_native_table_readback_refuses_both_families_before_intent(self):
+        def partial_read(args, **kwargs):
+            text = b"# Table `mangle' contains incompatible base-chains, use 'nft' tool to list them.\n"
+            return subprocess.CompletedProcess(args, 0, stdout=text if args == ["/usr/sbin/ip6tables-save"] else b"")
+
+        self.commands.side_effect = partial_read
+        with self.assertRaisesRegex(ValueError, "Incomplete firewall readback"):
+            firewall_boot.restore("networking")
+        self.assertFalse(list(firewall_boot.STATE.iterdir()))
+        commands = [call.args[0] for call in self.commands.call_args_list]
+        self.assertEqual([["/usr/sbin/iptables-restore", "--test"], ["/usr/sbin/ip6tables-restore", "--test"],
+                          ["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-save"]], commands)
 
     def test_only_undispatched_family_resumes_under_the_original_id(self):
         original = "fab85c4e-95e3-469f-8044-eced1099a79e"
