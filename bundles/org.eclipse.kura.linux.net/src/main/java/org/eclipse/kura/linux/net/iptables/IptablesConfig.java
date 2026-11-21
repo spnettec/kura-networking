@@ -392,6 +392,14 @@ public class IptablesConfig extends IptablesConfigConstants {
     }
 
     void checkKernelTables() throws KuraException {
+        String managed = System.getenv("KURA_MANAGED_FIREWALL_TABLES");
+        if (managed != null) {
+            if (!"1".equals(managed)) {
+                throw new KuraIOException("Invalid managed firewall reader setting");
+            }
+            checkManagedTables();
+            return;
+        }
         if (this.executorService == null) {
             throw new KuraIOException(COMMAND_EXECUTOR_SERVICE_MESSAGE);
         }
@@ -404,6 +412,29 @@ public class IptablesConfig extends IptablesConfigConstants {
                 throw new KuraIOException("Cannot access the " + getIptablesCommand() + " " + table
                         + " table (exit " + status.getExitCode() + ")");
             }
+        }
+    }
+
+    private void checkManagedTables() throws KuraException {
+        String program = getIptablesCommand();
+        byte family = switch (program) {
+        case "iptables" -> '4';
+        case "ip6tables" -> '6';
+        default -> throw new KuraIOException("Unsupported firewall family: " + program);
+        };
+        try {
+            byte status = SystemReaderSocket.query(Path.of("/run/kura-firewall-tables.sock"), family);
+            if (status != '1') {
+                String table = switch (status) {
+                case 'F' -> FILTER;
+                case 'N' -> NAT;
+                case 'M' -> MANGLE;
+                default -> throw new IOException("Invalid firewall reader response");
+                };
+                throw new KuraIOException("Cannot access the " + program + " " + table + " table");
+            }
+        } catch (IOException e) {
+            throw new KuraIOException(e, "Cannot check " + program + " kernel tables");
         }
     }
 
