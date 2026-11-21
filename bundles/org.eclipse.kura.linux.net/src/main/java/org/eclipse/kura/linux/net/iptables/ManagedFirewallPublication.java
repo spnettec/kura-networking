@@ -106,9 +106,6 @@ final class ManagedFirewallPublication {
             if (sender.pending() != null) {
                 throw new IOException("An original firewall operation requires reconciliation");
             }
-            if (forwarding != null && !"1".equals(Files.readString(forwarding).strip())) {
-                throw new IOException("Forwarding must be enabled before managed firewall publication");
-            }
             staged.verifyTarget();
             boolean present = PreparedFirewallRules.hasRulesAt(this.target);
             byte[] candidate = model(staged.stagedPath());
@@ -119,7 +116,22 @@ final class ManagedFirewallPublication {
             var changes = new JsonArray();
             changes.add(change);
             var request = new JsonObject();
-            request.addProperty("schema", 1);
+            request.addProperty("schema", forwarding == null ? 1 : 2);
+            if (forwarding != null) {
+                String value = Files.readString(forwarding).strip();
+                if (!Set.of("0", "1").contains(value)) {
+                    throw new IOException("Unexpected kernel forwarding state");
+                }
+                var identity = Files.readAttributes(Path.of("/proc/self/ns/net"), "unix:dev,ino");
+                var namespace = new JsonArray();
+                namespace.add((Number) identity.get("dev"));
+                namespace.add((Number) identity.get("ino"));
+                var transition = new JsonObject();
+                transition.addProperty("family", this.family);
+                transition.addProperty("before", "1".equals(value));
+                transition.add("namespace", namespace);
+                request.add("forwarding", transition);
+            }
             request.addProperty("operationId", UUID.randomUUID().toString());
             request.addProperty("rootScope", scope());
             request.add("changes", changes);
@@ -145,15 +157,15 @@ final class ManagedFirewallPublication {
                 sender.begin(intent);
                 onDispatch.run();
                 var outcome = socket.exchange(bytes(token));
-                terminal(outcome, token, sender, intent);
+                terminal(outcome, token, request, sender, intent);
                 staged.publish();
                 sender.finish(intent);
             }
         }
     }
 
-    private static void terminal(JsonObject result, JsonObject token, PendingNetworkOperation sender, byte[] intent)
-            throws IOException {
+    private static void terminal(JsonObject result, JsonObject token, JsonObject request, PendingNetworkOperation sender,
+            byte[] intent) throws IOException {
         String state = field(result, "state");
         if (!Set.of("APPLIED", "UNCHANGED", "REJECTED").contains(state)) {
             throw new IOException("Unresolved original firewall operation: " + state);
@@ -166,6 +178,12 @@ final class ManagedFirewallPublication {
         if ("REJECTED".equals(state)) {
             sender.finish(intent);
             throw new IOException("The kernel rejected the original firewall transaction");
+        }
+        if (request.has("forwarding") && !(result.has("forwardingEnabled")
+                && result.get("forwardingEnabled").isJsonPrimitive()
+                && result.getAsJsonPrimitive("forwardingEnabled").isBoolean()
+                && result.get("forwardingEnabled").getAsBoolean())) {
+            throw new IOException("Missing original kernel forwarding readback");
         }
     }
 
@@ -198,7 +216,7 @@ final class ManagedFirewallPublication {
             for (String key : List.of("operationId", "rootScope", "requestSha256")) {
                 query.add(key, token.get(key));
             }
-            terminal(query(query), token, sender, intent);
+            terminal(query(query), token, request, sender, intent);
             byte[] candidate = field(change, "candidate").getBytes(UTF_8);
             boolean present = PreparedFirewallRules.hasRulesAt(this.target);
             byte[] saved = present ? model(this.target) : null;
