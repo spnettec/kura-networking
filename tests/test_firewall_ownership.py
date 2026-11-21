@@ -56,6 +56,7 @@ class FirewallBootPreflight(unittest.TestCase):
                                                        side_effect=[self.input, self.metadata]))
         self.commands = self.enterContext(patch.object(firewall_boot.subprocess, "run"))
         self.commands.return_value = subprocess.CompletedProcess([], 0, stdout=b"")
+        self.backend = self.enterContext(patch.object(firewall_boot, "uses_nftables", return_value=False))
         self.binding = {"fixture": True}
         temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.directory = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY)
@@ -111,6 +112,19 @@ class FirewallBootPreflight(unittest.TestCase):
         commands = [call.args[0] for call in self.commands.call_args_list]
         self.assertEqual([["/usr/sbin/iptables-restore", "--test"], ["/usr/sbin/ip6tables-restore", "--test"],
                           ["/usr/sbin/iptables-save"], ["/usr/sbin/ip6tables-save"]], commands)
+
+    def test_silent_xtables_output_is_bound_to_the_complete_native_family(self):
+        self.backend.return_value = True
+        self.commands.return_value = subprocess.CompletedProcess([], 0, stdout=b"*mangle\nCOMMIT\n")
+        with patch.object(firewall_boot, "tool_binding", return_value=["paired"]), patch.object(
+                firewall_boot.subprocess, "check_output", side_effect=[b"a" * 64 + b"\n", b"b" * 64 + b"\n"]) as native:
+            first = firewall_boot.kernel_digest("/usr/sbin/iptables-save", {"filter"}, ["paired"])
+            second = firewall_boot.kernel_digest("/usr/sbin/iptables-save", {"filter"}, ["paired"])
+            self.assertNotEqual(first, second)
+            self.assertEqual(2, native.call_count)
+            self.assertEqual([firewall_boot.NATIVE_READER, "--read-family", "ipv4"], native.call_args.args[0])
+        with self.assertRaisesRegex(ValueError, "Missing or changed"):
+            firewall_boot.kernel_digest("/usr/sbin/iptables-save", {"filter"}, None)
 
     def test_only_undispatched_family_resumes_under_the_original_id(self):
         original = "fab85c4e-95e3-469f-8044-eced1099a79e"
