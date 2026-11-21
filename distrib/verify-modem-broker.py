@@ -43,7 +43,14 @@ def asset(path):
 
 def check():
     state = query('-W', '-f=\x24{db:Status-Status}', 'kura-core')
-    if state not in {'installed', 'unpacked', 'half-configured'}:
+    if state == 'triggers-pending':
+        # A preceding sibling unpack can queue Core's code ownership pass.
+        pending = set(query('-W', '-f=\x24{Triggers-Pending}', 'kura-core').split())
+        ownership_paths = {'/opt/eclipse/kura/' + path for path in
+                           ('siblings', 'libexec/addons', 'console', 'bin/firewall')}
+        if not pending or not pending <= ownership_paths:
+            raise ValueError('Unexpected pending Core package maintenance')
+    elif state not in {'installed', 'unpacked', 'half-configured'}:
         raise ValueError('Core modem broker payload is unavailable')
     check_actor(ACTOR, 'kura-modem-driver', 'kura_modem_driver.py')
     if REQUIRE_LOCATION:
