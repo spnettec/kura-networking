@@ -46,6 +46,7 @@ public abstract class AbstractLinuxFirewall {
     protected boolean allowIcmp = false;
     private final String modelInstanceId=java.util.UUID.randomUUID().toString();
     private volatile boolean legacyModelAvailable;
+    private Boolean pendingAllowIcmp;
     protected final Set<String> additionalFilterRules = new LinkedHashSet<>();
     protected final Set<String> additionalNatRules = new LinkedHashSet<>();
     protected final Set<String> additionalMangleRules = new LinkedHashSet<>();
@@ -56,6 +57,7 @@ public abstract class AbstractLinuxFirewall {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
                 logger.debug("initialize() :: initializing firewall ...");
+                this.legacyModelAvailable = false;
                 this.iptables.restore();
                 this.localRules = this.iptables.getLocalRules();
                 this.portForwardRules = this.iptables.getPortForwardRules();
@@ -63,7 +65,8 @@ public abstract class AbstractLinuxFirewall {
                 this.natRules = this.iptables.getNatRules();
                 this.allowIcmp = true;
                 logger.debug("initialize() :: Parsing current firewall configuration");
-                this.legacyModelAvailable=true;
+                this.pendingAllowIcmp = null;
+                this.legacyModelAvailable = true;
             }
         }
     }
@@ -136,8 +139,9 @@ public abstract class AbstractLinuxFirewall {
     public void addLocalRules(List<LocalRule> newLocalRules) throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                if (this.localRules.addAll(newLocalRules)) {
-                    update();
+                var next = new LinkedHashSet<>(this.localRules);
+                if (next.addAll(newLocalRules)) {
+                    publishCandidate(next, this.portForwardRules, this.autoNatRules, this.natRules);
                 }
             }
         }
@@ -169,8 +173,9 @@ public abstract class AbstractLinuxFirewall {
     public void addPortForwardRules(List<PortForwardRule> newPortForwardRules) throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                if (this.portForwardRules.addAll(newPortForwardRules)) {
-                    update();
+                var next = new LinkedHashSet<>(this.portForwardRules);
+                if (next.addAll(newPortForwardRules)) {
+                    publishCandidate(this.localRules, next, this.autoNatRules, this.natRules);
                 }
             }
         }
@@ -235,8 +240,10 @@ public abstract class AbstractLinuxFirewall {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
                 Set<NATRule> rules = automatic ? this.autoNatRules : this.natRules;
-                if (rules.addAll(newNatRules)) {
-                    update();
+                var next = new LinkedHashSet<>(rules);
+                if (next.addAll(newNatRules)) {
+                    publishCandidate(this.localRules, this.portForwardRules, automatic ? next : this.autoNatRules,
+                            automatic ? this.natRules : next);
                 }
             }
         }
@@ -261,8 +268,9 @@ public abstract class AbstractLinuxFirewall {
     public void deleteLocalRule(LocalRule rule) throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.localRules.remove(rule);
-                update();
+                var next = new LinkedHashSet<>(this.localRules);
+                next.remove(rule);
+                publishCandidate(next, this.portForwardRules, this.autoNatRules, this.natRules);
             }
         }
     }
@@ -273,8 +281,9 @@ public abstract class AbstractLinuxFirewall {
                 if (this.portForwardRules == null) {
                     return;
                 }
-                this.portForwardRules.remove(rule);
-                update();
+                var next = new LinkedHashSet<>(this.portForwardRules);
+                next.remove(rule);
+                publishCandidate(this.localRules, next, this.autoNatRules, this.natRules);
             }
         }
     }
@@ -285,8 +294,9 @@ public abstract class AbstractLinuxFirewall {
                 if (this.autoNatRules == null) {
                     return;
                 }
-                this.autoNatRules.remove(rule);
-                update();
+                var next = new LinkedHashSet<>(this.autoNatRules);
+                next.remove(rule);
+                publishCandidate(this.localRules, this.portForwardRules, next, this.natRules);
             }
         }
     }
@@ -297,8 +307,9 @@ public abstract class AbstractLinuxFirewall {
                 if (this.natRules == null) {
                     return;
                 }
-                this.natRules.remove(rule);
-                update();
+                var next = new LinkedHashSet<>(this.natRules);
+                next.remove(rule);
+                publishCandidate(this.localRules, this.portForwardRules, this.autoNatRules, next);
             }
         }
     }
@@ -306,8 +317,7 @@ public abstract class AbstractLinuxFirewall {
     public void deleteAllLocalRules() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.localRules.clear();
-                update();
+                publishCandidate(new LinkedHashSet<>(), this.portForwardRules, this.autoNatRules, this.natRules);
             }
         }
     }
@@ -315,8 +325,7 @@ public abstract class AbstractLinuxFirewall {
     public void deleteAllPortForwardRules() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.portForwardRules.clear();
-                update();
+                publishCandidate(this.localRules, new LinkedHashSet<>(), this.autoNatRules, this.natRules);
             }
         }
     }
@@ -324,8 +333,8 @@ public abstract class AbstractLinuxFirewall {
     public void replaceAllNatRules(Set<NATRule> newNatRules) throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.autoNatRules = newNatRules;
-                update();
+                publishCandidate(this.localRules, this.portForwardRules,
+                        newNatRules == null ? null : new LinkedHashSet<>(newNatRules), this.natRules);
             }
         }
     }
@@ -333,8 +342,7 @@ public abstract class AbstractLinuxFirewall {
     public void deleteAllAutoNatRules() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.autoNatRules.clear();
-                update();
+                publishCandidate(this.localRules, this.portForwardRules, new LinkedHashSet<>(), this.natRules);
             }
         }
     }
@@ -342,8 +350,7 @@ public abstract class AbstractLinuxFirewall {
     public void deleteAllNatRules() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.natRules.clear();
-                update();
+                publishCandidate(this.localRules, this.portForwardRules, this.autoNatRules, new LinkedHashSet<>());
             }
         }
     }
@@ -359,19 +366,14 @@ public abstract class AbstractLinuxFirewall {
     private void deleteAllRules() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.localRules.clear();
-                if (this.portForwardRules != null) {
-                    this.portForwardRules.clear();
-                }
-                if (this.autoNatRules != null) {
-                    this.autoNatRules.clear();
-                }
-                if (this.natRules != null) {
-                    this.natRules.clear();
-                }
-                update();
+                publishCandidate(new LinkedHashSet<>(), emptyIfPresent(this.portForwardRules),
+                        emptyIfPresent(this.autoNatRules), emptyIfPresent(this.natRules));
             }
         }
+    }
+
+    private static <T> Set<T> emptyIfPresent(Set<T> rules) {
+        return rules == null ? null : new LinkedHashSet<>();
     }
 
     private void replaceKernelRules(PreparedFirewallRules rules) throws KuraException {
@@ -405,7 +407,7 @@ public abstract class AbstractLinuxFirewall {
     public void enable() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                update();
+                publishCandidate(this.localRules, this.portForwardRules, this.autoNatRules, this.natRules);
             }
         }
     }
@@ -413,6 +415,7 @@ public abstract class AbstractLinuxFirewall {
     public void disable() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
+                this.legacyModelAvailable = false;
                 this.iptables.clearAllChains();
             }
         }
@@ -421,7 +424,7 @@ public abstract class AbstractLinuxFirewall {
     public void allowIcmp() {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.allowIcmp = true;
+                this.pendingAllowIcmp = true;
             }
         }
     }
@@ -429,7 +432,7 @@ public abstract class AbstractLinuxFirewall {
     public void disableIcmp() {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.allowIcmp = false;
+                this.pendingAllowIcmp = false;
             }
         }
     }
@@ -441,10 +444,10 @@ public abstract class AbstractLinuxFirewall {
                 var nextFilter = new LinkedHashSet<>(filterRules);
                 var nextNat = new LinkedHashSet<>(natRules);
                 var nextMangle = new LinkedHashSet<>(mangleRules);
-                setIptablesRuleCategories(this.localRules, this.portForwardRules, this.natRules);
+                setIptablesRuleCategories(this.localRules, this.portForwardRules, this.autoNatRules, this.natRules);
                 setAdditionalCategories(nextFilter, nextNat, nextMangle);
                 try {
-                    publishRules(this.portForwardRules, this.natRules);
+                    publishRules(this.portForwardRules, this.autoNatRules, this.natRules);
                 } catch (KuraException | RuntimeException failure) {
                     setAdditionalCategories(this.additionalFilterRules, this.additionalNatRules, this.additionalMangleRules);
                     throw failure;
@@ -468,29 +471,33 @@ public abstract class AbstractLinuxFirewall {
                 var nextLocals = locals == null ? this.localRules : new LinkedHashSet<>(locals);
                 var nextForwards = forwards == null ? this.portForwardRules : new LinkedHashSet<>(forwards);
                 var nextNat = nat == null ? this.natRules : new LinkedHashSet<>(nat);
-                setIptablesConfig(nextLocals, nextForwards, nextNat);
-                try {
-                    publishRules(nextForwards, nextNat);
-                    this.localRules = nextLocals;
-                    this.portForwardRules = nextForwards;
-                    this.natRules = nextNat;
-                } finally {
-                    setIptablesConfig(this.localRules, this.portForwardRules, this.natRules);
-                }
+                publishCandidate(nextLocals, nextForwards, this.autoNatRules, nextNat);
             }
         }
     }
 
-    // All model changes take the ownership lease before the shared firewall monitor.
-    private void update() throws KuraException {
-        this.legacyModelAvailable = false;
-        setIptablesConfig(this.localRules, this.portForwardRules, this.natRules);
-        publishRules(this.portForwardRules, this.natRules);
+    // Called under the ownership lease and model monitor. Only acknowledge a
+    // new model once both kernel dispatch and durable file publication succeed.
+    private void publishCandidate(Set<LocalRule> locals, Set<PortForwardRule> forwards,
+            Set<NATRule> automatic, Set<NATRule> nat) throws KuraException {
+        setIptablesRuleCategories(locals, forwards, automatic, nat);
+        setAdditionalCategories(this.additionalFilterRules, this.additionalNatRules, this.additionalMangleRules);
+        try {
+            publishRules(forwards, automatic, nat);
+        } catch (KuraException | RuntimeException failure) {
+            setIptablesRuleCategories(this.localRules, this.portForwardRules, this.autoNatRules, this.natRules);
+            throw failure;
+        }
+        this.localRules = locals;
+        this.portForwardRules = forwards;
+        this.autoNatRules = automatic;
+        this.natRules = nat;
     }
 
-    private void publishRules(Set<PortForwardRule> forwards, Set<NATRule> nat) throws KuraException {
+    private void publishRules(Set<PortForwardRule> forwards, Set<NATRule> automatic, Set<NATRule> nat)
+            throws KuraException {
         boolean requiresForwarding = forwards != null && !forwards.isEmpty() || nat != null && !nat.isEmpty()
-                || this.autoNatRules != null && !this.autoNatRules.isEmpty();
+                || automatic != null && !automatic.isEmpty();
         try (var rules = this.iptables.prepareKuraChains()) {
             applyRules(rules, requiresForwarding);
             rules.publish();
@@ -498,20 +505,20 @@ public abstract class AbstractLinuxFirewall {
             throw new KuraIOException(e, "Could not stage or publish firewall rules at "
                     + this.iptables.getFirewallConfigFileName());
         }
+        if (this.pendingAllowIcmp != null) {
+            this.allowIcmp = this.pendingAllowIcmp;
+            this.pendingAllowIcmp = null;
+        }
         this.legacyModelAvailable = true;
     }
 
-    private void setIptablesConfig(Set<LocalRule> locals, Set<PortForwardRule> forwards, Set<NATRule> nat) {
-        setIptablesRuleCategories(locals, forwards, nat);
-        setAdditionalCategories(this.additionalFilterRules, this.additionalNatRules, this.additionalMangleRules);
-    }
-
-    private void setIptablesRuleCategories(Set<LocalRule> locals, Set<PortForwardRule> forwards, Set<NATRule> nat) {
+    private void setIptablesRuleCategories(Set<LocalRule> locals, Set<PortForwardRule> forwards,
+            Set<NATRule> automatic, Set<NATRule> nat) {
         this.iptables.setLocalRules(locals);
         this.iptables.setPortForwardRules(forwards);
         this.iptables.setNatRules(nat);
-        this.iptables.setAutoNatRules(this.autoNatRules);
-        this.iptables.setAllowIcmp(this.allowIcmp);
+        this.iptables.setAutoNatRules(automatic);
+        this.iptables.setAllowIcmp(this.pendingAllowIcmp == null ? this.allowIcmp : this.pendingAllowIcmp);
     }
 
     private void setAdditionalCategories(Set<String> filter, Set<String> nat, Set<String> mangle) {

@@ -128,6 +128,73 @@ public class AbstractLinuxFirewallTest {
     }
 
     @Test
+    void preflightRefusalKeepsIncrementalAddEligibleForPublication() throws Exception {
+        this.firewall.enable();
+        var original = this.firewall.observeModel("ipv4");
+        var candidate = mock(PreparedFirewallRules.class);
+        when(this.mockIptablesConfig.prepareKuraChains()).thenReturn(candidate);
+        org.mockito.Mockito.doThrow(new KuraIOException("invalid candidate")).doNothing()
+                .when(this.mockIptablesConfig).checkCandidate(candidate);
+        clearInvocations(this.mockIptablesConfig);
+        var rule = newLocalRule(4040);
+
+        assertThrows(KuraIOException.class, () -> this.firewall.addLocalRules(List.of(rule)));
+        verify(this.mockIptablesConfig, never()).applyKuraChains(true);
+        verify(candidate, never()).publish();
+        assertEquals(original, this.firewall.observeModel("ipv4"));
+        assertTrue(this.firewall.getLocalRules().isEmpty());
+
+        this.firewall.addLocalRules(List.of(rule));
+        this.firewall.addLocalRules(List.of(rule));
+        verify(this.mockIptablesConfig).applyKuraChains(true);
+        verify(candidate).publish();
+        assertEquals(Set.of(rule), this.firewall.getLocalRules());
+    }
+
+    @Test
+    void icmpObservationTracksPublicationAndDisableInvalidatesIt() throws Exception {
+        this.firewall.disableIcmp();
+        this.firewall.enable();
+        var original = this.firewall.observeModel("ipv4");
+        this.firewall.allowIcmp();
+        assertEquals(original, this.firewall.observeModel("ipv4"));
+        this.firewall.enable();
+        org.junit.jupiter.api.Assertions.assertNotEquals(original, this.firewall.observeModel("ipv4"));
+        this.firewall.disable();
+        assertThrows(UnsupportedOperationException.class, () -> this.firewall.observeModel("ipv4"));
+    }
+
+    @Test
+    void refusedRemovalAndAutomaticNatReplacementRetainPublishedRules() throws Exception {
+        givenExistingLocalPortForwardAndNatRules();
+        givenExistingAutoNatRule();
+        var original = this.firewall.observeModel("ipv4");
+        var local = this.firewall.getLocalRules().iterator().next();
+        when(this.mockIptablesConfig.prepareKuraChains()).thenThrow(new NoSuchFileException("missing"));
+        clearInvocations(this.mockIptablesConfig);
+
+        assertThrows(KuraIOException.class, () -> this.firewall.deleteLocalRule(local));
+        assertThrows(KuraIOException.class, this.firewall::blockAllPorts);
+        assertThrows(KuraIOException.class, () -> this.firewall.replaceAllNatRules(Set.of(newNatRule("eth6", "eth7"))));
+        verify(this.mockIptablesConfig, never()).applyKuraChains(true);
+        assertEquals(original, this.firewall.observeModel("ipv4"));
+    }
+
+    @Test
+    void failedIncrementalPublicationMakesKernelModelUnavailable() throws Exception {
+        this.firewall.enable();
+        var candidate = mock(PreparedFirewallRules.class);
+        when(this.mockIptablesConfig.prepareKuraChains()).thenReturn(candidate);
+        org.mockito.Mockito.doThrow(new java.io.IOException("publication failed")).when(candidate).publish();
+        clearInvocations(this.mockIptablesConfig);
+
+        assertThrows(KuraIOException.class, () -> this.firewall.addLocalRules(List.of(newLocalRule(4040))));
+        verify(this.mockIptablesConfig).applyKuraChains(true);
+        assertTrue(this.firewall.getLocalRules().isEmpty());
+        assertThrows(UnsupportedOperationException.class, () -> this.firewall.observeModel("ipv4"));
+    }
+
+    @Test
     void failedKernelReplacementCannotAttestOriginalOrProposedModel() throws Exception {
         this.firewall.enable();
         org.mockito.Mockito.doThrow(new KuraIOException("kernel dispatch failed"))
