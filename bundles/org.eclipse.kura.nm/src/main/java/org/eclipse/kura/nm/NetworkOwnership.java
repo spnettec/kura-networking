@@ -4,6 +4,7 @@ package org.eclipse.kura.nm;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.io.IOException;
+import org.eclipse.kura.linux.net.iptables.SystemOwnerMarker;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -16,13 +17,18 @@ public final class NetworkOwnership {
     public static final class Refused extends IllegalStateException {
         private static final long serialVersionUID=1L;
         Refused(String reason){super(reason);}
+        Refused(String reason, Throwable cause){super(reason,cause);}
     }
     public static boolean isAgentOwned() {
         var bundle=org.osgi.framework.FrameworkUtil.getBundle(NetworkOwnership.class);
         var context=bundle==null?null:bundle.getBundleContext();
         String home=context==null?null:context.getProperty("kura.home");
         if(home==null)home=System.getProperty("kura.home","/opt/eclipse/kura");
-        return present(Path.of(SYSTEM_OWNER_MARKER)) || present(Path.of(home,"framework",OWNER_MARKER));
+        try {
+            return SystemOwnerMarker.NETWORK.present() || present(Path.of(home,"framework",OWNER_MARKER));
+        } catch (IOException e) {
+            throw new Refused("NM_OWNERSHIP_UNREADABLE: preserve installation", e);
+        }
     }
     private static boolean present(Path path) {
         try {Files.readAttributes(path,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);return true;}

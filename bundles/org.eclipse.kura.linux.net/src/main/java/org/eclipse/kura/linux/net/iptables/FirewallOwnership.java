@@ -67,7 +67,7 @@ public final class FirewallOwnership {
             if (!held) { throw new Refused("CONFLICT: legacy firewall operations have not drained"); }
             Bundle bundle = FrameworkUtil.getBundle(FirewallOwnership.class);
             BundleContext context = bundle == null ? null : bundle.getBundleContext();
-            if (!isAgentOwned() || !(markerPresent(Path.of(SYSTEM_OWNER_MARKER)) || markerPresent(
+            if (!isAgentOwned() || !(systemMarkerPresent() || markerPresent(
                     Path.of(property(context, "kura.home", "/opt/eclipse/kura"), "framework", OWNER_MARKER)))) {
                 throw new Refused("FORBIDDEN: durable firewall owner fence is absent");
             }
@@ -103,8 +103,16 @@ public final class FirewallOwnership {
         // The system marker is outside the versioned Core installation and
         // survives Core upgrades. A profile-local mirror can additionally
         // inhibit the writer in an isolated or relocated Kura installation.
-        return markerPresent(Path.of(SYSTEM_OWNER_MARKER)) || markerPresent(
+        return systemMarkerPresent() || markerPresent(
                 Path.of(property(context, "kura.home", "/opt/eclipse/kura"), "framework", OWNER_MARKER));
+    }
+
+    private static boolean systemMarkerPresent() {
+        try {
+            return SystemOwnerMarker.FIREWALL.present();
+        } catch (IOException e) {
+            throw new IllegalStateException("FIREWALL_OWNERSHIP_UNREADABLE: preserve the installation", e);
+        }
     }
 
     static boolean markerPresent(Path marker) {
