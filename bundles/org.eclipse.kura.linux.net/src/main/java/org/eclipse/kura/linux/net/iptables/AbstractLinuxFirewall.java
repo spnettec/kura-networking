@@ -12,11 +12,12 @@
  *******************************************************************************/
 package org.eclipse.kura.linux.net.iptables;
 
-import java.io.FileWriter;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -391,21 +392,27 @@ public abstract class AbstractLinuxFirewall {
     }
 
     private void applyRules() throws KuraException {
-        this.iptables.applyCheckedKuraChains(true);
-        if (this.portForwardRules != null && !this.portForwardRules.isEmpty()
+        boolean requiresForwarding = this.portForwardRules != null && !this.portForwardRules.isEmpty()
                 || this.autoNatRules != null && !this.autoNatRules.isEmpty()
-                || this.natRules != null && !this.natRules.isEmpty()) {
+                || this.natRules != null && !this.natRules.isEmpty();
+        if (!requiresForwarding) {
+            this.iptables.applyCheckedKuraChains(true);
+            return;
+        }
 
-            Path forwarding = Path.of(getIpForwardFileName());
-            try {
-                if (!"1".equals(Files.readString(forwarding).strip())) {
-                    try (FileWriter fw = new FileWriter(forwarding.toFile())) {
-                        fw.write('1');
-                    }
-                }
-            } catch (IOException e) {
-                throw new KuraIOException(e, "Failed to enable ip forwarding");
+        Path forwarding = Path.of(getIpForwardFileName());
+        // Acquire write access before replacing any chains. Enable forwarding only once the rules are installed.
+        try (OutputStream control = "1".equals(Files.readString(forwarding).strip())
+                ? null : Files.newOutputStream(forwarding, StandardOpenOption.WRITE)) {
+            this.iptables.applyCheckedKuraChains(true);
+            if (control != null) {
+                control.write('1');
+            } else if (!"1".equals(Files.readString(forwarding).strip())) {
+                // Forwarding was already enabled at admission but changed during publication.
+                Files.writeString(forwarding, "1", StandardOpenOption.WRITE);
             }
+        } catch (IOException e) {
+            throw new KuraIOException(e, "Failed to enable ip forwarding");
         }
     }
 

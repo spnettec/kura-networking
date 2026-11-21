@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -89,6 +90,53 @@ public class AbstractLinuxFirewallTest {
         verify(staged, never()).publish();
         verify(staged).close();
         assertThrows(UnsupportedOperationException.class, () -> this.firewall.observeModel("ipv4"));
+    }
+
+    @Test
+    void missingForwardingControlRefusesBeforeKernelWork() throws Exception {
+        Files.delete(this.directory.resolve("ip_forward"));
+        this.firewall.autoNatRules.add(newNatRule("eth4", "eth5"));
+        var staged = mock(PreparedFirewallRules.class);
+        when(this.mockIptablesConfig.prepareKuraChains()).thenReturn(staged);
+
+        assertThrows(KuraIOException.class, this.firewall::enable);
+
+        verify(this.mockIptablesConfig, never()).applyCheckedKuraChains(true);
+        verify(staged, never()).publish();
+        verify(staged).close();
+    }
+
+    @Test
+    void forwardingStaysDisabledIfRuleInstallationFails() throws Exception {
+        Path control = this.directory.resolve("ip_forward");
+        this.firewall.natRules.add(newNatRule("eth0", "eth1"));
+        doAnswer(invocation -> {
+            assertEquals("0", Files.readString(control).strip());
+            throw new KuraIOException("kernel failure");
+        }).when(this.mockIptablesConfig).applyCheckedKuraChains(true);
+
+        assertThrows(KuraIOException.class, this.firewall::enable);
+        assertEquals("0", Files.readString(control).strip());
+    }
+
+    @Test
+    void forwardingDisabledDuringRuleInstallationIsEnabledBeforePublication() throws Exception {
+        Path control = this.directory.resolve("ip_forward");
+        Files.writeString(control, "1");
+        this.firewall.portForwardRules.add(newPortForwardRule(4040));
+        doAnswer(invocation -> {
+            Files.writeString(control, "0");
+            return null;
+        }).when(this.mockIptablesConfig).applyCheckedKuraChains(true);
+        var staged = mock(PreparedFirewallRules.class);
+        when(this.mockIptablesConfig.prepareKuraChains()).thenReturn(staged);
+        doAnswer(invocation -> {
+            assertEquals("1", Files.readString(control).strip());
+            return null;
+        }).when(staged).publish();
+
+        this.firewall.enable();
+        verify(staged).publish();
     }
 
     @org.junit.jupiter.params.ParameterizedTest
