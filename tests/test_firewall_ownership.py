@@ -93,7 +93,8 @@ class FirewallBootPreflight(unittest.TestCase):
                     self.assertTrue((history / (op + ".staged")).is_file())
 
     def test_receipt_lookup_refuses_forwarding_drift_before_contacting_worker(self):
-        pending = {"nativeForwarding": ["0", "0"]}
+        pending = {"nativeForwarding": ["0", "0"], "nativeIds": {"ipv4": "original"},
+                   "binding": {"confirmed": {"rootScope": "root"}}}
         with tempfile.TemporaryDirectory() as name:
             control = Path(name) / "forwarding"
             control.write_text("1\n")
@@ -102,6 +103,31 @@ class FirewallBootPreflight(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "Forwarding state changed"):
                 firewall_boot.confirmed_step(self.directory, pending, "confirmed-ipv4", "", receipt=True)
             worker.assert_not_called()
+
+    def test_approved_family_receipt_preserves_the_dispatched_before_value(self):
+        pending = {"nativeForwarding": ["0", "0"], "nativeIds": {"ipv6": "boot-operation"},
+                   "binding": {"namespace": [5, 42], "confirmed": {
+                       "rootScope": "root", "forwarding": {"ipv6": "main-operation"}}}}
+        requests = []
+        def worker(args, *, input, **kwargs):
+            request = json.loads(input)
+            requests.append(request)
+            return json.dumps({"state": "APPLIED", "rootScope": "root", "operationId": "boot-operation",
+                               "requestSha256": hashlib.sha256(input.rstrip(b"\n")).hexdigest(),
+                               "forwardingEnabled": True})
+
+        with tempfile.TemporaryDirectory() as name:
+            controls = tuple(Path(name) / family for family in ("ipv4", "ipv6"))
+            for control in controls:
+                control.write_text("0\n")
+            with patch.object(firewall_boot, "FORWARDING", controls), \
+                    patch.object(firewall_boot.subprocess, "check_output", side_effect=worker):
+                firewall_boot.confirmed_step(self.directory, pending, "confirmed-ipv6", "model", receipt=False)
+                controls[1].write_text("1\n")
+                firewall_boot.confirmed_step(self.directory, pending, "confirmed-ipv6", "model", receipt=True)
+        self.assertEqual(requests[0], requests[1])
+        self.assertEqual("main-operation", requests[1]["bootForwardingSource"])
+        self.assertEqual({"family": "ipv6", "before": False, "namespace": [5, 42]}, requests[1]["forwarding"])
 
     def test_both_tests_complete_before_restoring_the_same_observed_inputs(self):
         self.assertEqual("1 0", firewall_boot.restore("networking"))
