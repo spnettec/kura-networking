@@ -116,6 +116,10 @@ final class PreparedFirewallRules implements AutoCloseable {
                 && before.group().equals(after.group()) && before.permissions().equals(after.permissions());
     }
 
+    Path stagedPath() {
+        return this.staged;
+    }
+
     void publish() throws IOException {
         verifyTarget();
         try (var directory = FileChannel.open(this.target.getParent(), StandardOpenOption.READ, NOFOLLOW_LINKS)) {

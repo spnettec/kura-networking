@@ -391,7 +391,22 @@ public class IptablesConfig extends IptablesConfigConstants {
                 renderRules().getBytes(StandardCharsets.UTF_8));
     }
 
-    void checkKernelTables() throws KuraException {
+    void checkCandidate(PreparedFirewallRules rules) throws KuraException {
+        checkKernelTables();
+        if (this.executorService == null) {
+            throw new KuraIOException(COMMAND_EXECUTOR_SERVICE_MESSAGE);
+        }
+        // The installed extensions parse the staged bytes before the old chains are touched.
+        // A successful parse cannot attest the later kernel commit.
+        String program = getIptablesCommand() + "-restore";
+        var command = new Command(new String[] { program, "--noflush", "--test", rules.stagedPath().toString() });
+        var status = this.executorService.execute(command).getExitStatus();
+        if (!status.isSuccessful()) {
+            throw new KuraIOException(program + " rejected the staged firewall rules (exit " + status.getExitCode() + ")");
+        }
+    }
+
+    private void checkKernelTables() throws KuraException {
         String managed = System.getenv("KURA_MANAGED_FIREWALL_TABLES");
         if (managed != null) {
             if (!"1".equals(managed)) {
@@ -440,7 +455,7 @@ public class IptablesConfig extends IptablesConfigConstants {
 
     void applyInitialRules() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy(); var rules = prepareKuraChains()) {
-            checkKernelTables();
+            checkCandidate(rules);
             applyKuraChains(false);
         } catch (IOException e) {
             throw new KuraIOException(e, "Could not stage initial firewall rules for " + getFirewallConfigFileName());

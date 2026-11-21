@@ -109,6 +109,25 @@ public class AbstractLinuxFirewallTest {
     }
 
     @Test
+    void rejectedCandidateLeavesPublishedModelAndRulesAvailable() throws Exception {
+        this.firewall.enable();
+        var original = this.firewall.observeModel("ipv4");
+        var candidate = mock(PreparedFirewallRules.class);
+        when(this.mockIptablesConfig.prepareKuraChains()).thenReturn(candidate);
+        org.mockito.Mockito.doThrow(new KuraIOException("invalid rule"))
+                .when(this.mockIptablesConfig).checkCandidate(candidate);
+        clearInvocations(this.mockIptablesConfig);
+
+        assertThrows(KuraIOException.class,
+                () -> this.firewall.replaceConfiguredRules(List.of(newLocalRule(4040)), null, null));
+
+        verify(this.mockIptablesConfig, never()).applyKuraChains(true);
+        verify(candidate, never()).publish();
+        verify(candidate).close();
+        assertEquals(original, this.firewall.observeModel("ipv4"));
+    }
+
+    @Test
     void failedKernelReplacementCannotAttestOriginalOrProposedModel() throws Exception {
         this.firewall.enable();
         org.mockito.Mockito.doThrow(new KuraIOException("kernel dispatch failed"))

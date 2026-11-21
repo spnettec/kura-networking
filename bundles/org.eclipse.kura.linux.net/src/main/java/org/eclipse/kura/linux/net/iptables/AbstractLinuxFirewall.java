@@ -374,15 +374,15 @@ public abstract class AbstractLinuxFirewall {
         }
     }
 
-    private void replaceKernelRules() throws KuraException {
-        this.iptables.checkKernelTables();
+    private void replaceKernelRules(PreparedFirewallRules rules) throws KuraException {
+        this.iptables.checkCandidate(rules);
         this.legacyModelAvailable = false;
         this.iptables.applyKuraChains(true);
     }
 
-    private void applyRules(boolean requiresForwarding) throws KuraException {
+    private void applyRules(PreparedFirewallRules rules, boolean requiresForwarding) throws KuraException {
         if (!requiresForwarding) {
-            replaceKernelRules();
+            replaceKernelRules(rules);
             return;
         }
 
@@ -390,7 +390,7 @@ public abstract class AbstractLinuxFirewall {
         // Acquire write access before replacing any chains. Enable forwarding only once the rules are installed.
         try (OutputStream control = "1".equals(Files.readString(forwarding).strip())
                 ? null : Files.newOutputStream(forwarding, StandardOpenOption.WRITE)) {
-            replaceKernelRules();
+            replaceKernelRules(rules);
             if (control != null) {
                 control.write('1');
             } else if (!"1".equals(Files.readString(forwarding).strip())) {
@@ -438,13 +438,20 @@ public abstract class AbstractLinuxFirewall {
             throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy()) {
             synchronized (lock) {
-                this.additionalFilterRules.clear();
-                this.additionalFilterRules.addAll(filterRules);
-                this.additionalNatRules.clear();
-                this.additionalNatRules.addAll(natRules);
-                this.additionalMangleRules.clear();
-                this.additionalMangleRules.addAll(mangleRules);
-                update();
+                var nextFilter = new LinkedHashSet<>(filterRules);
+                var nextNat = new LinkedHashSet<>(natRules);
+                var nextMangle = new LinkedHashSet<>(mangleRules);
+                setIptablesRuleCategories(this.localRules, this.portForwardRules, this.natRules);
+                setAdditionalCategories(nextFilter, nextNat, nextMangle);
+                try {
+                    publishRules(this.portForwardRules, this.natRules);
+                } catch (KuraException | RuntimeException failure) {
+                    setAdditionalCategories(this.additionalFilterRules, this.additionalNatRules, this.additionalMangleRules);
+                    throw failure;
+                }
+                replaceContents(this.additionalFilterRules, nextFilter);
+                replaceContents(this.additionalNatRules, nextNat);
+                replaceContents(this.additionalMangleRules, nextMangle);
             }
         }
     }
@@ -485,7 +492,7 @@ public abstract class AbstractLinuxFirewall {
         boolean requiresForwarding = forwards != null && !forwards.isEmpty() || nat != null && !nat.isEmpty()
                 || this.autoNatRules != null && !this.autoNatRules.isEmpty();
         try (var rules = this.iptables.prepareKuraChains()) {
-            applyRules(requiresForwarding);
+            applyRules(rules, requiresForwarding);
             rules.publish();
         } catch (IOException e) {
             throw new KuraIOException(e, "Could not stage or publish firewall rules at "
@@ -495,13 +502,26 @@ public abstract class AbstractLinuxFirewall {
     }
 
     private void setIptablesConfig(Set<LocalRule> locals, Set<PortForwardRule> forwards, Set<NATRule> nat) {
+        setIptablesRuleCategories(locals, forwards, nat);
+        setAdditionalCategories(this.additionalFilterRules, this.additionalNatRules, this.additionalMangleRules);
+    }
+
+    private void setIptablesRuleCategories(Set<LocalRule> locals, Set<PortForwardRule> forwards, Set<NATRule> nat) {
         this.iptables.setLocalRules(locals);
         this.iptables.setPortForwardRules(forwards);
         this.iptables.setNatRules(nat);
         this.iptables.setAutoNatRules(this.autoNatRules);
-        this.iptables.setAdditionalFilterRules(this.additionalFilterRules);
-        this.iptables.setAdditionalNatRules(this.additionalNatRules);
-        this.iptables.setAdditionalMangleRules(this.additionalMangleRules);
         this.iptables.setAllowIcmp(this.allowIcmp);
+    }
+
+    private void setAdditionalCategories(Set<String> filter, Set<String> nat, Set<String> mangle) {
+        this.iptables.setAdditionalFilterRules(filter);
+        this.iptables.setAdditionalNatRules(nat);
+        this.iptables.setAdditionalMangleRules(mangle);
+    }
+
+    private static void replaceContents(Set<String> current, Set<String> next) {
+        current.clear();
+        current.addAll(next);
     }
 }
