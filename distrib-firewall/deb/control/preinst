@@ -18,7 +18,6 @@ KURA_TYPED_MODEM
 esac
 
 XML_HEADER='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-SNAPSHOT_0_PATH='/opt/eclipse/kura/user/snapshots/snapshot_0.xml'
 INSTALL_LOG='/var/log/kura-install.log'
 CONFLICTING_PKG='kura-networking'
 
@@ -59,6 +58,17 @@ if [ "${1:-}" = upgrade ]; then
 fi
 
 detect_companion_swap
+
+# A retained provider never needs to decode the gateway's original snapshots.
+mode=$(/usr/bin/python3 -I -B - firewall-only bootstrap-mode <<'KURA_FIREWALL_BOOTSTRAP'
+raise RuntimeError("Kura capability reader was not embedded")
+KURA_FIREWALL_BOOTSTRAP
+) || exit 1
+case "$mode" in
+    retain) exit 0 ;;
+    bootstrap) ;;
+    *) exit 1 ;;
+esac
 
 echo ""
 echo "Checking Kura snapshot_0.xml..."

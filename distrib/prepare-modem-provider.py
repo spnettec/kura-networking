@@ -41,7 +41,14 @@ def embed_preinst(control, *, require_location, require_dhcp, require_bind):
         if source.count(gate) != 1:
             raise ValueError(f'Expected exactly one Networking admission gate for {flag}')
         source = source.replace(gate, f'{flag} = {enabled!r}')
-    control.write_text(preinst.replace(token, source))
+    preinst = preinst.replace(token, source)
+    if not require_dhcp:
+        placeholder = 'raise RuntimeError("Kura capability reader was not embedded")'
+        if preinst.count(placeholder) != 1:
+            raise ValueError('Expected the firewall-only bootstrap reader')
+        options = Path(__file__).parent / 'src/main/resources/scripts/kura_network_options.py'
+        preinst = preinst.replace(placeholder, options.read_text().rstrip())
+    control.write_text(preinst)
 
 
 def embed_firewall_maintenance(directory):

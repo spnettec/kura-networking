@@ -60,7 +60,12 @@ disable_placeholder_rules_file() {
 }
 
 configure_capability check
-if ! legacy_firewall_is_owned_by_agent; then
+mode=$(configure_capability bootstrap-mode)
+case "$mode" in
+    bootstrap|retain) ;;
+    *) exit 1 ;;
+esac
+if [ "$mode" = bootstrap ] && ! legacy_firewall_is_owned_by_agent; then
     # Installed code/templates are immutable. Only the application identity
     # may modify its own snapshot/configuration paths.
     runuser -u kurad -- python3 -I "${CODE_DIR}/customize_firewall_snapshot.py" --directory /opt/eclipse/kura/user/snapshots

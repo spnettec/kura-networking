@@ -1,7 +1,10 @@
 """Capability flag edits retain the application properties around the package block."""
+from contextlib import redirect_stdout
+from io import StringIO
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 
 HELPER = Path(__file__).resolve().parents[1] / 'distrib/src/main/resources/scripts/kura_network_options.py'
@@ -15,6 +18,16 @@ class NetworkingCapabilityOptionsTest(unittest.TestCase):
 
     def edit(self, data, operation, token=None):
         return options.edit_properties(data, operation, token or self.token)
+
+    def test_firewall_bootstrap_only_without_retained_package_receipts(self):
+        for origin, peer, expected in ((None, None, 'bootstrap'), ('L', None, 'retain'),
+                                       ('I', None, 'retain'), (None, self.token, 'retain')):
+            with self.subTest(origin=origin, peer=peer), patch.object(options.os, 'geteuid', return_value=0), \
+                    patch.dict(options.os.environ, {}, clear=True), \
+                    patch.object(options, 'firewall_record', return_value=(origin, self.token if origin else None)), \
+                    patch.object(options, 'state_token', return_value=peer), redirect_stdout(StringIO()) as output:
+                options.main(['firewall-only', 'bootstrap-mode'])
+                self.assertEqual(output.getvalue().strip(), expected)
 
     def test_removal_keeps_original_flags_and_line_endings(self):
         original = b'kura.have.net.admin=true\r\nkura.have.firewall.admin=false\r\ncustom=v'

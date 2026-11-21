@@ -256,6 +256,12 @@ def main(args):
         require(os.geteuid() == 0 and os.environ.get('DPKG_ROOT', '') in ('', '/')
                 and os.environ.get('DPKG_ADMINDIR', '/var/lib/dpkg') == '/var/lib/dpkg',
                 'Capability package actions require the canonical package Root')
+        if args == ['firewall-only', 'bootstrap-mode']:
+            # Both records survive dpkg purge and must be validated even when one exists.
+            origin, _ = firewall_record()
+            peer = state_token()
+            print('retain' if origin or peer else 'bootstrap')
+            return
         profile = 'networking'
         if len(args) == 2 and args[0] == 'firewall-only':
             profile, args = args[0], args[1:]
