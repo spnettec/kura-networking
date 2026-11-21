@@ -93,6 +93,7 @@ class FirewallBootPreflight(unittest.TestCase):
                 b'-I INPUT -m comment --comment "-A forward-kura" -j RETURN\n'
                 b':forward-kura - [0:0]\n-A FORWARD -j forward-kura\n')
         self.assertFalse(firewall_boot.requests_forwarding(site))
+        self.assertFalse(firewall_boot.requests_forwarding(b'-A forward-kura-site -j RETURN'))
         for rule in (b'-A forward-kura-ipf -j RETURN', b'[1:84] -A forward-kura-pf -j RETURN',
                      b'-p tcp -A forward-kura -j RETURN', b'--append "forward-kura" -j RETURN'):
             with self.subTest(rule=rule):

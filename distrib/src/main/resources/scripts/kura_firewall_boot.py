@@ -281,7 +281,7 @@ def requests_forwarding(raw):
         tokens.quotes = '"'
         for token in tokens:
             if token in ('-A', '--append'):
-                if next(tokens, '').startswith('forward-kura'):
+                if next(tokens, '') in ('forward-kura', 'forward-kura-pf', 'forward-kura-ipf'):
                     return True
                 break
     return False
