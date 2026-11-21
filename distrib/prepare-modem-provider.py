@@ -52,7 +52,7 @@ def embed_preinst(control, *, require_location, require_dhcp, require_bind):
 
 
 def embed_firewall_maintenance(directory):
-    guard = Path(__file__).with_name('verify-firewall-boot-maintenance.py').read_text().rstrip()
+    guard = (Path(__file__).parent / 'src/main/resources/scripts/kura_firewall_maintenance.py').read_text().rstrip()
     compile(guard, 'verify-firewall-boot-maintenance.py', 'exec')
     for hook in ('preinst', 'prerm', 'postinst', 'postrm'):
         control = directory / hook

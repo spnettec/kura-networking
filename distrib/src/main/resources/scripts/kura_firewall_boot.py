@@ -130,6 +130,15 @@ def boot_state(required):
             os.fsync(parent)
         finally:
             os.close(parent)
+        # The native worker holds this same boot-directory lock through dispatch.
+        # Inspect its exclusive journal before beginning a legacy restore.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from kura_firewall_maintenance import pending_publication
+        finally:
+            sys.path.pop(0)
+        if pending_publication(STATE.parent / 'publication'):
+            raise ValueError('Original firewall publication is pending')
         yield fd
     finally:
         os.close(fd)

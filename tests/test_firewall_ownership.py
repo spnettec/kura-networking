@@ -17,7 +17,7 @@ SPEC = importlib.util.spec_from_file_location("firewall_boot", NETWORK / "kura_f
 firewall_boot = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(firewall_boot)
 MAINTENANCE_SPEC = importlib.util.spec_from_file_location(
-    "firewall_boot_maintenance", ROOT / "distrib/verify-firewall-boot-maintenance.py"
+    "firewall_boot_maintenance", ROOT / "distrib/src/main/resources/scripts/kura_firewall_maintenance.py"
 )
 firewall_maintenance = importlib.util.module_from_spec(MAINTENANCE_SPEC)
 MAINTENANCE_SPEC.loader.exec_module(firewall_maintenance)

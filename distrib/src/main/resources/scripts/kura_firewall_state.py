@@ -40,6 +40,11 @@ def provision(state, uid, gid):
     root_dir = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(root_dir, fcntl.LOCK_EX)
+        for name in ('boot-restore', 'publication'):
+            directory = state / name
+            directory.mkdir(mode=0o700, exist_ok=True)
+            check_directory(directory, 0, 0, 0o700)
+        os.fsync(root_dir)
         rules = state / 'rules'
         if os.path.lexists(rules):
             check_directory(rules, uid, gid, 0o700)
