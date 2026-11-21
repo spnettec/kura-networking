@@ -239,7 +239,7 @@ class FirewallOwnershipContract(unittest.TestCase):
             'esac\n'
         )
         python = self.bin / "python3"
-        python.write_text('#!/bin/sh\nexit 0\n')
+        python.write_text('#!/bin/sh\nif [ "$3" = - ]; then echo "launcher $4" >> "$COMMAND_LOG"; fi\n')
         python.chmod(0o700)
         for variant in ("networking", "firewall"):
             directory = self.home / "libexec" / "addons" / variant
@@ -284,7 +284,9 @@ class FirewallOwnershipContract(unittest.TestCase):
                                 "systemctl stop kura.service", "systemctl show firewall.service -p FragmentPath --value"]
                     if fragment.startswith("/usr/lib/"):
                         expected.extend(["systemctl show firewall.service -p DropInPaths -p ExecStop -p ExecStopPost --value",
-                                         "systemctl stop firewall.service", "systemctl disable firewall.service"])
+                                         "systemctl stop firewall.service", "launcher prepare"])
+                    else:
+                        expected.append("launcher cancel")
                     self.assertEqual(expected, self.commands.read_text().splitlines())
 
 

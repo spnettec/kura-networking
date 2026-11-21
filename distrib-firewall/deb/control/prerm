@@ -11,6 +11,12 @@
 
 set -euo pipefail
 
+firewall_launcher_removal() {
+    /usr/bin/python3 -I -B - "$1" <<'KURA_FIREWALL_LAUNCHER_REMOVAL'
+raise RuntimeError("Firewall launcher removal helper was not embedded")
+KURA_FIREWALL_LAUNCHER_REMOVAL
+}
+
 case "${1:-}" in
     remove) ;;
     upgrade|failed-upgrade|deconfigure) exit 0 ;;
@@ -32,17 +38,18 @@ fi
 # Retire this package's launcher, even when a separate agent owns netfilter.
 # An administrator's replacement unit may serve an unrelated policy.
 fragment=$(systemctl show firewall.service -p FragmentPath --value)
+launcher_action=cancel
 case "${fragment}" in
     /usr/lib/systemd/system/firewall.service|/lib/systemd/system/firewall.service)
         overrides=$(systemctl show firewall.service -p DropInPaths -p ExecStop -p ExecStopPost --value)
         if [ -z "${overrides}" ]; then
             systemctl stop firewall.service
-            systemctl disable firewall.service
+            launcher_action=prepare
         fi
         ;;
 esac
+firewall_launcher_removal "$launcher_action"
 
 # The live firewall also contains administrator rules. Removal is neither a
 # netfilter rollback nor permission to change an independent owner's policy.
 /usr/bin/python3 -I -B "${CODE_DIR}/kura_network_options.py" firewall-only remove
-update_sibling_registry remove firewall /opt/eclipse kura

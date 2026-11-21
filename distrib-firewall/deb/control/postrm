@@ -3,9 +3,20 @@
 # SPDX-License-Identifier: EPL-2.0
 
 set -eu
+
+firewall_launcher_removal() {
+    /usr/bin/python3 -I -B - "$1" <<'KURA_FIREWALL_LAUNCHER_REMOVAL'
+raise RuntimeError("Firewall launcher removal helper was not embedded")
+KURA_FIREWALL_LAUNCHER_REMOVAL
+}
 case "${1:-}" in
     remove|purge)
         [ "${DPKG_ROOT:-/}" = / ] || exit 1
+        firewall_launcher_removal finish
+        if [ "$1" = remove ]; then
+            false # KURA_EMBED_SIBLING_REGISTRY
+            update_sibling_registry remove firewall /opt/eclipse kura
+        fi
         systemctl daemon-reload
         ;;
 esac

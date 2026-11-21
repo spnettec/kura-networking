@@ -11,6 +11,12 @@
 
 set -euo pipefail
 
+firewall_launcher_removal() {
+    /usr/bin/python3 -I -B - "$1" <<'KURA_FIREWALL_LAUNCHER_REMOVAL'
+raise RuntimeError("Firewall launcher removal helper was not embedded")
+KURA_FIREWALL_LAUNCHER_REMOVAL
+}
+
 CODE_DIR=/opt/eclipse/kura/libexec/addons/firewall
 case "${1:-}" in
     configure|abort-remove) ;;
@@ -25,6 +31,8 @@ python3 -I "${CODE_DIR}/kura_firewall_state.py"
 configure_capability() {
     /usr/bin/python3 -I -B "${CODE_DIR}/kura_network_options.py" firewall-only "$1"
 }
+
+firewall_launcher_removal cancel
 
 if [ "$1" = abort-remove ]; then
     configure_capability upgrade
