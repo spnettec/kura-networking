@@ -43,13 +43,23 @@ PY
         ;;
         
     abort-remove)
-        echo "Uninstallation failed."
-        exit 1
+        # prerm creates the capability receipt before changing the flags or drop-in.
+        code=/opt/eclipse/kura/libexec/addons/networking
+        mode=$(python3 -I -B "$code/kura_network_options.py" removal-pending)
+        case "$mode" in
+            retain) exit 0 ;;
+            restore)
+                python3 -I -B "$code/kura_network_unit.py" install
+                systemctl daemon-reload
+                bash "$code/kura_network_options.sh" upgrade
+                exit 0 ;;
+            *) exit 1 ;;
+        esac
         ;;
 
-    abort-upgrade)
-        echo "Upgrade failed."
-        exit 1
+    abort-upgrade|abort-deconfigure)
+        # The matching prerm actions leave the registered provider in place.
+        exit 0
         ;;
         
     *)

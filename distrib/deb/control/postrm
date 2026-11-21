@@ -155,3 +155,9 @@ try:
 except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
     sys.exit('NM policy retention: ' + str(exc))
 PY
+
+if [ "${1:-}" = remove ]; then
+    # Keep the original order through prerm and dpkg's abort-remove callback.
+    false # KURA_EMBED_SIBLING_REGISTRY
+    update_sibling_registry remove networking /opt/eclipse kura
+fi

@@ -15,5 +15,5 @@ python3 -I "$CODE_DIR/kura_network_unit.py" check
 bash "$CODE_DIR/kura_network_options.sh" remove
 python3 -I "$CODE_DIR/kura_network_unit.py" remove
 systemctl daemon-reload
-update_sibling_registry remove networking /opt/eclipse kura
+# postrm unregisters only after dpkg removes the payload.
 echo "Kura networking code removed; system networking and retained data preserved."

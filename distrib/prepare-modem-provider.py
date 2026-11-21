@@ -161,4 +161,13 @@ if __name__ == '__main__':
                      route + 'ModemResetClient.class', b'ready-gps')
     embed_preinst(args.preinst, require_location=args.modem_location_proof is not None,
                   require_dhcp=args.dhcp_proof is not None, require_bind=args.bind_jar is not None)
+    if args.dhcp_proof:
+        # postrm runs after dpkg has removed the installed helper.
+        postrm = args.preinst.with_name('postrm')
+        content = postrm.read_text()
+        placeholder = '    false # KURA_EMBED_SIBLING_REGISTRY'
+        if content.count(placeholder) != 1:
+            raise ValueError('Expected one standard Networking registry helper placeholder')
+        registry = Path(__file__).parent / 'src/main/resources/scripts/sibling_registry.sh'
+        postrm.write_text(content.replace(placeholder, registry.read_text().rstrip()))
     embed_firewall_maintenance(args.preinst.parent)
