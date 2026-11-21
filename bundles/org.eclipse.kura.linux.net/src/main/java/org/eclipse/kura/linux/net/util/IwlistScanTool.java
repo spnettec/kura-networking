@@ -19,6 +19,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -113,7 +114,7 @@ public class IwlistScanTool implements IScanTool {
 
             logger.info("scan() :: the 'iw scan' command executed successfully, parsing output ...");
             try {
-                wifiAccessPoints = parse();
+                wifiAccessPoints = parse(this.scanOutput);
             } catch (Exception e) {
                 throw new KuraException(KuraErrorCode.PROCESS_EXECUTION_ERROR, e, "error parsing scan results");
             }
@@ -121,7 +122,12 @@ public class IwlistScanTool implements IScanTool {
         return wifiAccessPoints;
     }
 
-    private List<WifiAccessPoint> parse() throws KuraException {
+    List<WifiAccessPoint> readCached() throws KuraException {
+        String[] args = { "iwlist", this.ifaceName, "scanning", "last" };
+        return parse(ScanTool.readOutput(args, this.timeout, this.executorService));
+    }
+
+    private List<WifiAccessPoint> parse(InputStream output) throws KuraException {
 
         List<WifiAccessPoint> wifiAccessPoints = new ArrayList<>();
 
@@ -135,7 +141,7 @@ public class IwlistScanTool implements IScanTool {
         EnumSet<WifiSecurity> rsnSecurity = null;
         int strength = -1;
         EnumSet<WifiSecurity> wpaSecurity = null;
-        try (InputStreamReader isr = new InputStreamReader(this.scanOutput);
+        try (InputStreamReader isr = new InputStreamReader(output, StandardCharsets.UTF_8);
                 BufferedReader br = new BufferedReader(isr)) {
             while ((line = br.readLine()) != null) {
                 line = line.trim();

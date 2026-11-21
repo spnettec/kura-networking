@@ -139,6 +139,9 @@ public class NMDbusConnector {
     }
 
     public static synchronized NMDbusConnector getInstance() throws DBusException {
+        if (instance != null) {
+            return instance;
+        }
         return getInstance(DBusConnectionBuilder.forSystemBus().receivingThreadConfig().withSignalThreadCount(4)
                 .withMethodCallThreadCount(4).withMethodReturnThreadCount(4).connectionConfig().withShared(false)
                 .build());
@@ -407,6 +410,20 @@ public class NMDbusConnector {
             Properties deviceProperties = this.dbusConnection.getRemoteObject(NM_BUS_NAME, dbusPath, Properties.class);
             return deviceProperties.Get(NM_DEVICE_BUS_NAME, NM_DEVICE_PROPERTY_INTERFACE);
         }
+    }
+
+    public boolean refreshWifiScan(String interfaceName) throws DBusException {
+        for (Device device : this.networkManager.getAllDevices()) {
+            String path = device.getObjectPath();
+            if (this.networkManager.getDeviceType(path) == NMDeviceType.NM_DEVICE_TYPE_WIFI) {
+                Properties properties = this.dbusConnection.getRemoteObject(NM_BUS_NAME, path, Properties.class);
+                if (interfaceName.equals(properties.Get(NM_DEVICE_BUS_NAME, NM_DEVICE_PROPERTY_INTERFACE))) {
+                    this.wirelessScan.refresh(interfaceName, path, MAX_SCAN_TIME_SECONDS);
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public NetworkInterfaceStatus getInterfaceStatus(String interfaceId, boolean recompute,

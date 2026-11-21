@@ -13,14 +13,25 @@
 package org.eclipse.kura.linux.net;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
 import org.eclipse.kura.KuraException;
+import org.eclipse.kura.KuraIOException;
+import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.util.IScanTool;
+import org.eclipse.kura.linux.net.util.ScanTool;
+import org.eclipse.kura.linux.net.util.WifiScanRequest;
+import org.eclipse.kura.net.wifi.WifiAccessPoint;
 import org.eclipse.kura.linux.net.util.LinuxIfconfig;
 import org.eclipse.kura.linux.net.util.LinuxNetworkUtil;
 import org.eclipse.kura.net.NetInterface;
@@ -97,6 +108,41 @@ public class NetworkServiceImplTest {
         whenGetNetworkInterfaces();
 
         thenNetworkInterfacesListSize(1);
+    }
+
+    @Test
+    void scanRefreshesThroughNetworkManagerAndReadsLegacyAccessPoints() throws KuraException {
+        var network = new NetworkServiceImpl();
+        var provider = mock(WifiScanRequest.class);
+        var executor = mock(CommandExecutorService.class);
+        network.setWifiScanRequest(provider);
+        network.setExecutorService(executor);
+        when(provider.refresh("wlan0")).thenReturn(true);
+        var reader = mock(IScanTool.class);
+        var points = List.of(mock(WifiAccessPoint.class));
+        when(reader.scan()).thenReturn(points);
+
+        try (var factory = mockStatic(ScanTool.class)) {
+            factory.when(() -> ScanTool.getCachedReader("wlan0", executor)).thenReturn(reader);
+            assertEquals(points, network.getWifiAccessPoints("wlan0"));
+            verify(provider).refresh("wlan0");
+            verify(reader).scan();
+            factory.verify(() -> ScanTool.getCachedReader("wlan0", executor));
+            factory.verifyNoMoreInteractions();
+        }
+    }
+
+    @Test
+    void missingInterfaceAndUnavailableProviderDoNotRunScanCommands() throws KuraException {
+        var network = new NetworkServiceImpl();
+        var provider = mock(WifiScanRequest.class);
+        var executor = mock(CommandExecutorService.class);
+        network.setExecutorService(executor);
+        network.setWifiScanRequest(provider);
+        assertEquals(List.of(), network.getWifiAccessPoints("gone0"));
+        network.unsetWifiScanRequest(provider);
+        assertThrows(KuraIOException.class, () -> network.getWifiAccessPoints("gone0"));
+        verifyNoInteractions(executor);
     }
 
     private void givenNetworkService() {

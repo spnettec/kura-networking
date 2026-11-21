@@ -13,6 +13,7 @@
 package org.eclipse.kura.nm.status;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -32,6 +33,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.eclipse.kura.KuraException;
+import org.eclipse.kura.KuraIOException;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.net.IP4Address;
 import org.eclipse.kura.net.IP6Address;
@@ -84,6 +86,16 @@ public class NMStatusServiceImplTest {
     private Optional<NetworkInterfaceStatus> status;
     private List<String> interfaceNames = new ArrayList<>();
     private boolean exceptionCaught = false;
+
+    @Test
+    void wifiRefreshDoesNotRequireFullInterfaceStatus() throws Exception {
+        var connector = mock(NMDbusConnector.class);
+        var service = new NMStatusServiceImpl(connector);
+        when(connector.refreshWifiScan("wlan0")).thenReturn(true);
+        assertTrue(service.refresh("wlan0"));
+        when(connector.refreshWifiScan("wlan0")).thenThrow(new DBusException("device disappeared"));
+        assertThrows(KuraIOException.class, () -> service.refresh("wlan0"));
+    }
 
     @Test
     public void shouldReturnEmptyStatusIfInterfaceDoesNotExist()

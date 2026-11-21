@@ -20,6 +20,7 @@ import java.util.Optional;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.KuraIOException;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.util.WifiScanRequest;
 import org.eclipse.kura.net.status.NetworkInterfaceStatus;
 import org.eclipse.kura.net.status.NetworkStatusService;
 import org.eclipse.kura.nm.NMDbusConnector;
@@ -29,7 +30,7 @@ import org.freedesktop.dbus.exceptions.DBusExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class NMStatusServiceImpl implements NetworkStatusService {
+public class NMStatusServiceImpl implements NetworkStatusService, WifiScanRequest {
 
     private static final Logger logger = LoggerFactory.getLogger(NMStatusServiceImpl.class);
 
@@ -72,6 +73,19 @@ public class NMStatusServiceImpl implements NetworkStatusService {
     public Optional<NetworkInterfaceStatus> getNetworkStatus(String interfaceId) throws KuraException {
 
         return getNetworkStatus(interfaceId, false);
+    }
+
+    @Override
+    public boolean refresh(String interfaceName) throws KuraException {
+        try {
+            NMDbusConnector connector = this.nmDbusConnector;
+            if (connector == null) {
+                connector = NMDbusConnector.getInstance();
+            }
+            return connector.refreshWifiScan(interfaceName);
+        } catch (DBusException | DBusExecutionException e) {
+            throw new KuraIOException(e, "Could not refresh Wi-Fi scan for " + interfaceName);
+        }
     }
 
     @Override
