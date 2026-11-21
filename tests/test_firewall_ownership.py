@@ -75,6 +75,17 @@ class FirewallBootPreflight(unittest.TestCase):
         self.enterContext(patch.object(firewall_boot, "standard_binding", return_value=self.standard))
         self.enterContext(patch.object(firewall_boot, "FORWARDING", ()))
 
+    def test_receipt_lookup_refuses_forwarding_drift_before_contacting_worker(self):
+        pending = {"nativeForwarding": ["0", "0"]}
+        with tempfile.TemporaryDirectory() as name:
+            control = Path(name) / "forwarding"
+            control.write_text("1\n")
+            with patch.object(firewall_boot, "FORWARDING", (control, control)), \
+                    patch.object(firewall_boot.subprocess, "check_output") as worker, \
+                    self.assertRaisesRegex(ValueError, "Forwarding state changed"):
+                firewall_boot.confirmed_step(self.directory, pending, "confirmed-ipv4", "", receipt=True)
+            worker.assert_not_called()
+
     def test_both_tests_complete_before_restoring_the_same_observed_inputs(self):
         self.assertEqual("1 0", firewall_boot.restore("networking"))
         args = [call.args[0] for call in self.commands.call_args_list]

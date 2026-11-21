@@ -7,6 +7,7 @@ from functools import partial
 from hashlib import file_digest, sha256
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shlex
@@ -137,11 +138,15 @@ def boot_state(required):
         # Inspect its exclusive journal before beginning a legacy restore.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         try:
-            from kura_firewall_maintenance import pending_publication
+            from kura_firewall_maintenance import pending_publication, pending_sender
         finally:
             sys.path.pop(0)
-        if pending_publication(STATE.parent / 'publication'):
-            raise ValueError('Original firewall publication is pending')
+        history = STATE.parent / 'publication'
+        if pending_publication(history):
+            pending = saved_record('pending.json', fd)
+            if (pending_sender(history.parent) or not resume_staged_receipt(fd, history, pending)
+                    or pending_publication(history)):
+                raise ValueError('Original firewall publication is pending')
         yield fd
     finally:
         os.close(fd)
@@ -324,7 +329,93 @@ def standard_digest(binding, claims, reader):
     return sha256(json.dumps(state).encode('ascii')).hexdigest()
 
 
-def restore_and_record(directory, binding, steps):
+def confirmed_inputs(captured):
+    missing = [(family, name) for family, name, site in zip(('ipv4', 'ipv6'), FAMILIES, captured, strict=True)
+               if site is None]
+    if not missing or not os.path.lexists(STATE.parent / 'publication'):
+        return None, {}
+    tip = json.loads(subprocess.check_output([NATIVE_READER, '--boot-model'], env=ENVIRONMENT, timeout=30))
+    if (tip.get('schema') != 1 or not re.fullmatch('[0-9a-f]{64}', tip['rootScope'])
+            or not isinstance(tip['models'], dict) or not set(tip['models']) <= {'ipv4', 'ipv6'}):
+        raise ValueError('Unpaired firewall boot model')
+    selected = {family: tip['models'][family] for family, _ in missing if family in tip['models']}
+    if not selected:
+        return None, {}
+    return dict(rootScope=tip['rootScope'], models=selected), read_confirmed_models(selected)
+
+
+def read_confirmed_models(selected):
+    account = pwd.getpwnam('kurad')
+    folder = os.open(STATE.parent / 'rules', os.O_RDONLY | os.O_DIRECTORY | SAFE_OPEN)
+    try:
+        directory = os.fstat(folder)
+        if (directory.st_uid, directory.st_gid) != (account.pw_uid, account.pw_gid) or stat.S_IMODE(directory.st_mode) != 0o700:
+            raise ValueError('Unpaired saved firewall directory')
+        inputs = {}
+        for family, name in zip(('ipv4', 'ipv6'), FAMILIES, strict=True):
+            if family not in selected:
+                continue
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NONBLOCK | SAFE_OPEN, dir_fd=folder), 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != account.pw_uid or info.st_gid != account.pw_gid
+                        or info.st_nlink != 1
+                        or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 256 * 1024):
+                    raise ValueError('Unpaired saved firewall file')
+                raw = stream.read(info.st_size + 1)
+                if (len(raw) != info.st_size or sha256(raw).hexdigest() != selected[family]
+                        or stamp(info) != stamp(os.fstat(stream.fileno()))
+                        or stamp(info) != stamp(os.stat(name, dir_fd=folder, follow_symlinks=False))):
+                    raise ValueError('Saved firewall model differs from the confirmed publication')
+                inputs['confirmed-' + family] = raw.decode('utf-8')
+        if not os.path.samestat(directory, (STATE.parent / 'rules').lstat()):
+            raise ValueError('Saved firewall directory changed')
+        return inputs
+    finally:
+        os.close(folder)
+
+
+def resume_staged_receipt(directory, history, pending):
+    # Only the exact native operation attested by this still-issued boot step may promote
+    # its staged receipt. A missing receipt or a foreign Root never reaches a new dispatch.
+    if not isinstance(pending, dict) or pending.get('issued') not in ('confirmed-ipv4', 'confirmed-ipv6'):
+        return False
+    name = pending['issued']
+    family = name.removeprefix('confirmed-')
+    operation = pending['nativeIds'][family]
+    if not isinstance(operation, str) or str(uuid.UUID(operation)) != operation:
+        raise ValueError('Invalid staged boot publication ID')
+    if not os.path.lexists(history / (operation + '.staged')):
+        return False
+    binding = pending['binding']
+    if (binding['root'] != identity(Path('/').stat()) or binding['state'] != identity(os.fstat(directory))
+            or binding['namespace'] != identity(Path('/proc/self/ns/net').stat())
+            or binding['bootId'] != Path('/proc/sys/kernel/random/boot_id').read_text().strip()):
+        raise ValueError('Pending boot receipt belongs to another installation or namespace')
+    model = read_confirmed_models({family: binding['confirmed']['models'][family]})[name]
+    confirmed_step(directory, pending, name, model, receipt=True)
+    return True
+
+
+def confirmed_step(directory, pending, name, model, *, receipt):
+    if [path.read_text().strip() for path in FORWARDING] != pending['nativeForwarding']:
+        raise ValueError('Forwarding state changed during the original boot publication')
+    family = name.removeprefix('confirmed-')
+    scope = pending['binding']['confirmed']['rootScope']
+    operation = pending['nativeIds'][family]
+    request = dict(schema=1, rootScope=scope, operationId=operation,
+                   changes=[dict(family=family, previous=model, candidate=model)])
+    raw = json.dumps(request, separators=(',', ':')).encode()
+    mode = '--boot-receipt' if receipt else '--boot-step'
+    result = json.loads(subprocess.check_output([NATIVE_READER, mode, str(directory)], input=raw+b'\n',
+                                                pass_fds=(directory,), env=ENVIRONMENT, timeout=40))
+    if (result.get('state') not in ('APPLIED', 'UNCHANGED') or result.get('operationId') != operation
+            or result.get('rootScope') != scope or result.get('requestSha256') != sha256(raw).hexdigest()):
+        raise ValueError(f'Unresolved original boot publication {operation}')
+    return result
+
+
+def restore_and_record(directory, binding, steps, native=None):
+    native = native or {}
     pending = saved_record('pending.json', directory)
     continuing = pending is not None
     if not continuing:
@@ -336,8 +427,12 @@ def restore_and_record(directory, binding, steps):
         for _, _, readback in checks:
             readback()
         pending = dict(schema=1, operationId=str(uuid.uuid4()), binding=binding, completed={}, issued=None)
+        if native:
+            pending['nativeForwarding'] = None
+            pending['nativeIds'] = {name.removeprefix('confirmed-'): str(uuid.uuid4()) for name in native}
         publish(directory, pending)
-    if (not isinstance(pending, dict) or set(pending) != {'schema', 'operationId', 'binding', 'completed', 'issued'}
+    extra = {'nativeIds', 'nativeForwarding'} if native else set()
+    if (not isinstance(pending, dict) or set(pending) != extra | {'schema', 'operationId', 'binding', 'completed', 'issued'}
             or type(pending['schema']) is not int or pending['schema'] != 1 or pending['binding'] != binding):
         raise ValueError('Pending firewall restore belongs to different inputs, Root, boot or namespace')
     original = pending['operationId']
@@ -348,11 +443,26 @@ def restore_and_record(directory, binding, steps):
             or not all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
                        for value in completed.values())):
         raise ValueError('Invalid completed firewall restore prefix')
+    if native:
+        ids = pending['nativeIds']
+        if (not isinstance(ids, dict) or set(ids) != set(binding['confirmed']['models'])
+                or len(set(ids.values())) != len(ids)
+                or not all(isinstance(v, str) and str(uuid.UUID(v)) == v for v in ids.values())):
+            raise ValueError('Invalid original boot publication IDs')
+    issued = pending['issued']
+    if issued in native and len(completed) < len(steps) and steps[len(completed)][0] == issued:
+        confirmed_step(directory, pending, issued, native[issued], receipt=True)
+        completed[issued] = steps[len(completed)][2]()
+        pending['issued'] = None
+        publish(directory, pending)
     if pending['issued'] is not None:
         raise ValueError(f'Firewall restore {original} has an unresolved issued step; preserve its original record')
     # Standard configuration can change both earlier observations. Its final
     # readback supersedes them once it has a durable receipt.
-    checks_and_steps = steps[-1:] if STANDARD in completed else steps
+    # A standard or native step reads both families and both forwarding controls.
+    last_check = max((i for i, (name, _, _) in enumerate(steps)
+                      if name in completed and (name == STANDARD or name in native)), default=0)
+    checks_and_steps = steps[last_check:]
     for name, apply, readback in checks_and_steps:
         if name in completed:
             if readback() != completed[name]:
@@ -364,8 +474,14 @@ def restore_and_record(directory, binding, steps):
         if agent_owns_firewall():
             raise ValueError(f'Firewall ownership changed before restoring {name}')
         pending['issued'] = name
+        if name in native:
+            pending['nativeForwarding'] = [path.read_text().strip() for path in FORWARDING]
         publish(directory, pending)
-        apply(directory)
+        if name in native:
+            confirmed_step(directory, pending, name, native[name], receipt=False)
+            confirmed_step(directory, pending, name, native[name], receipt=True)
+        else:
+            apply(directory)
         completed[name] = readback()
         pending['issued'] = None
         publish(directory, pending)
@@ -419,6 +535,7 @@ def restore(profile):
                 claims[name].update(restore_tables(raw))
             steps = [(name, partial(restore_family, binary, raw),
                       partial(kernel_digest, saver, claims[name], reader)) for name, binary, saver, raw in operations]
+            native = {}
             if profile == 'networking':
                 standard = standard_binding()
                 binding['standard'] = standard
@@ -426,7 +543,12 @@ def restore(profile):
                     tables.update(CLASSIC_TABLES if standard.get('extension') else ('filter', 'nat', 'mangle'))
                 steps.append((STANDARD, partial(configure_standard, standard, forwarding),
                               partial(standard_digest, standard, claims, reader)))
-            restore_and_record(directory, binding, steps)
+                selected, native = confirmed_inputs(captured)
+                if selected:
+                    binding['confirmed'] = selected
+                    readback = partial(standard_digest, standard, claims, reader)
+                    steps.extend((name, None, readback) for name in native)
+            restore_and_record(directory, binding, steps, native)
     return ' '.join(forwarding)
 
 
