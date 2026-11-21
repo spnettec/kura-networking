@@ -152,6 +152,25 @@ class AgentFirewallTest {
         when(agent.request(anyString(),eq("firewall.kura.prepare"),any())).thenReturn(broken);
         assertEquals("UNKNOWN",assertThrows(FirewallTransactionException.class,()->provider.prepareFirewallChange("bad-reply",change())).getCode());
     }
+    @Test void malformedActionReplyRetainsTheIdSentToTheAgent() throws Exception {
+        for (String action : List.of("confirm", "rollback")) {
+            String method = "firewall.kura." + action;
+            JsonObject malformed = new JsonObject();
+            malformed.addProperty("revision", 1.5);
+            when(agent.request(anyString(), eq(method), any())).thenReturn(malformed);
+            FirewallTransactionException failure = assertThrows(FirewallTransactionException.class, () -> {
+                if ("confirm".equals(action)) {
+                    provider.confirmFirewallChange("transaction", "owner", "token");
+                } else {
+                    provider.rollbackFirewallChange("transaction", "owner", "token");
+                }
+            });
+            var sent = org.mockito.ArgumentCaptor.forClass(String.class);
+            verify(agent, times(1)).request(sent.capture(), eq(method), any());
+            assertEquals("UNKNOWN", failure.getCode());
+            assertEquals(sent.getValue(), failure.getRequestId());
+        }
+    }
     @Test void outcomeUsesANewReadIdAndTheExactOriginalChange() throws Exception {
         when(agent.request(anyString(),eq("firewall.kura.outcome"),any())).thenAnswer(c->{
             assertNotEquals("original",c.getArgument(0));JsonObject p=c.getArgument(2);

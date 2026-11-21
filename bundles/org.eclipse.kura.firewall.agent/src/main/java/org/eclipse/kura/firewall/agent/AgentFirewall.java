@@ -55,11 +55,12 @@ public final class AgentFirewall extends ConfirmedFirewall implements FirewallTr
     }
     private Map<String, Object> action(String action, String id, String owner, String token) throws FirewallTransactionException {
         if (id == null || owner == null || token == null) { throw new FirewallTransactionException("INVALID_ARGUMENT", ""); }
+        String requestId = UUID.randomUUID().toString();
         try {
             JsonObject params = new JsonObject(); params.addProperty("id", id); params.addProperty("ownerKey", owner); params.addProperty("token", token);
-            return FirewallValues.map(call(UUID.randomUUID().toString(), "firewall.kura." + action, params));
+            return FirewallValues.map(call(requestId, "firewall.kura." + action, params));
         } catch (LocalAgentException e) { throw failure(e, true); }
-        catch (RuntimeException e) { throw new FirewallTransactionException("UNKNOWN", ""); }
+        catch (RuntimeException e) { throw new FirewallTransactionException("UNKNOWN", requestId); }
     }
     private static FirewallTransactionException failure(LocalAgentException e, boolean mutation) {
         Set<String> known = Set.of("INVALID_ARGUMENT", "CONFLICT", "FORBIDDEN", "RESOURCE_EXHAUSTED", "UNSUPPORTED", "OUTCOME_UNKNOWN");
