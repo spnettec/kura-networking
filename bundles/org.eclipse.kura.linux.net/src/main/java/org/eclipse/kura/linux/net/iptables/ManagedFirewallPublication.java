@@ -101,22 +101,38 @@ final class ManagedFirewallPublication {
         }
     }
 
-    void publish(PreparedFirewallRules staged, String previous, Path forwarding, Runnable onDispatch) throws IOException {
+    void initialize(PreparedFirewallRules staged) throws IOException {
+        publish(staged, null, true, () -> {});
+    }
+
+    void publish(PreparedFirewallRules staged, Path forwarding, Runnable onDispatch) throws IOException {
+        publish(staged, forwarding, false, onDispatch);
+    }
+
+    private void publish(PreparedFirewallRules staged, Path forwarding, boolean initialize, Runnable onDispatch)
+            throws IOException {
         try (var sender = new PendingNetworkOperation(this.directory, RECORD_LIMIT)) {
             if (sender.pending() != null) {
                 throw new IOException("An original firewall operation requires reconciliation");
             }
             staged.verifyTarget();
             boolean present = PreparedFirewallRules.hasRulesAt(this.target);
+            if (present == initialize) {
+                throw new IOException(initialize ? "An existing firewall model cannot be initialized"
+                        : "The managed firewall model has not been initialized");
+            }
             byte[] candidate = model(staged.stagedPath());
             var change = new JsonObject();
             change.addProperty("family", this.family);
-            change.addProperty("previous", present ? new String(model(this.target), UTF_8) : previous);
+            change.addProperty("previous", present ? new String(model(this.target), UTF_8) : "");
             change.addProperty("candidate", new String(candidate, UTF_8));
             var changes = new JsonArray();
             changes.add(change);
             var request = new JsonObject();
             request.addProperty("schema", forwarding == null ? 1 : 2);
+            if (initialize) {
+                request.addProperty("initialize", true);
+            }
             if (forwarding != null) {
                 String value = Files.readString(forwarding).strip();
                 if (!Set.of("0", "1").contains(value)) {

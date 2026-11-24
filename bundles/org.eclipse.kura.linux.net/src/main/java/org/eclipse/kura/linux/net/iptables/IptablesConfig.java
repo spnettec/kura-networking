@@ -459,8 +459,12 @@ public class IptablesConfig extends IptablesConfigConstants {
 
     void applyInitialRules() throws KuraException {
         try (var legacyLease = FirewallOwnership.enterLegacy(); var rules = prepareKuraChains()) {
-            checkCandidate(rules);
-            applyKuraChains(false);
+            if (ManagedFirewallPublication.enabled()) {
+                new ManagedFirewallPublication(this).initialize(rules);
+            } else {
+                checkCandidate(rules);
+                applyKuraChains(false);
+            }
         } catch (IOException e) {
             throw new KuraIOException(e, "Could not stage initial firewall rules for " + getFirewallConfigFileName());
         }
