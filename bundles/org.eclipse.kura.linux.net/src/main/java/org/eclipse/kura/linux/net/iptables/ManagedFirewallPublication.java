@@ -122,9 +122,10 @@ final class ManagedFirewallPublication {
                         : "The managed firewall model has not been initialized");
             }
             byte[] candidate = model(staged.stagedPath());
+            byte[] saved = present ? model(this.target) : null;
             var change = new JsonObject();
             change.addProperty("family", this.family);
-            change.addProperty("previous", present ? new String(model(this.target), UTF_8) : "");
+            change.addProperty("previous", present ? new String(saved, UTF_8) : "");
             change.addProperty("candidate", new String(candidate, UTF_8));
             var changes = new JsonArray();
             changes.add(change);
@@ -175,7 +176,7 @@ final class ManagedFirewallPublication {
                 onDispatch.run();
                 var outcome = socket.exchange(bytes(token));
                 terminal(outcome, token, request, sender, intent);
-                staged.publish();
+                staged.publishIfChanged(saved, candidate);
                 sender.finish(intent);
             }
         }

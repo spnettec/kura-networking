@@ -17,6 +17,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributes;
+import java.util.Arrays;
 import java.util.Objects;
 
 /** Stage the saved rules on the destination filesystem before changing the kernel. */
@@ -118,6 +119,14 @@ final class PreparedFirewallRules implements AutoCloseable {
 
     Path stagedPath() {
         return this.staged;
+    }
+
+    void publishIfChanged(byte[] previous, byte[] candidate) throws IOException {
+        if (Arrays.equals(previous, candidate)) {
+            verifyTarget();
+        } else {
+            publish();
+        }
     }
 
     void publish() throws IOException {
