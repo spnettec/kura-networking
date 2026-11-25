@@ -4,8 +4,31 @@
 import argparse
 from hashlib import file_digest, sha256
 import json
+import tarfile
 from pathlib import Path
 from zipfile import ZipFile
+
+FIREWALL_SOURCE_NAME = 'kura-firewall-policy-0.1.17'
+FIREWALL_SOURCE_SHA = '0fdd973271e641b70098d2ab9c0d1f3b943cb0221a1552374772d0a16acac066'
+FIREWALL_SOURCE_REVISION = 'f11d66f44ec8eadb54abd922a85f085ca79d5ef5'
+
+
+def firewall_maintenance_source():
+    base = Path(__file__).parent
+    archive = base / 'src/firewall-policy' / (FIREWALL_SOURCE_NAME + '.crate')
+    with archive.open('rb') as source:
+        if file_digest(source, 'sha256').hexdigest() != FIREWALL_SOURCE_SHA:
+            raise ValueError('Unpaired firewall maintenance source archive')
+    with tarfile.open(archive) as source:
+        prefix = FIREWALL_SOURCE_NAME + '/'
+        vcs = json.load(source.extractfile(prefix + '.cargo_vcs_info.json'))
+        if vcs != {'git': {'sha1': FIREWALL_SOURCE_REVISION}, 'path_in_vcs': 'crates/firewall-policy'}:
+            raise ValueError('Unpaired firewall maintenance source revision')
+        locked = source.extractfile(prefix + 'package-maintenance.py').read()
+    installed = (base / 'src/main/resources/scripts/kura_firewall_maintenance.py').read_bytes()
+    if installed != locked:
+        raise ValueError('Firewall maintenance helper differs from its locked source crate')
+    return installed.decode().rstrip()
 
 
 def write_cohort(jar, output, bundle, protocol, implementation, client, *, policy_hash=None):
@@ -52,7 +75,7 @@ def embed_preinst(control, *, require_location, require_dhcp, require_bind):
 
 
 def embed_firewall_maintenance(directory):
-    guard = (Path(__file__).parent / 'src/main/resources/scripts/kura_firewall_maintenance.py').read_text().rstrip()
+    guard = firewall_maintenance_source()
     compile(guard, 'verify-firewall-boot-maintenance.py', 'exec')
     for hook in ('preinst', 'prerm', 'postinst', 'postrm'):
         control = directory / hook
