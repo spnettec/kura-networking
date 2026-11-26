@@ -31,6 +31,21 @@ import org.eclipse.kura.configuration.metatype.Scalar;
 import org.junit.jupiter.api.Test;
 
 class ConfigurationPatchTest {
+    @Test void legacyOneCardinalityRetainsScalarAndExistingPrimitiveArrayShape() throws Exception {
+        AD legacy = mock(AD.class, CALLS_REAL_METHODS);
+        when(legacy.getId()).thenReturn("field"); when(legacy.getType()).thenReturn(Scalar.INTEGER);
+        when(legacy.getCardinality()).thenReturn(1);
+        var service = service(legacy);
+        var component = service.readRevision(PID).configuration();
+        when(component.getConfigurationProperties()).thenReturn(Map.of("field", 7));
+        ConfigurationPatch.apply(service, params("{\"field\":\"8\"}"), null);
+        verify(service).updateRevision(eq(PID), eq(REVISION), argThat(p -> p.get("field").equals(8)));
+        assertThrows(Rejected.class, () -> ConfigurationPatch.apply(service, params("{\"field\":[\"8\"]}"), null));
+        when(component.getConfigurationProperties()).thenReturn(Map.of("field", new int[] {7}));
+        ConfigurationPatch.apply(service, params("{\"field\":[\"9\"]}"), null);
+        verify(service).updateRevision(eq(PID), eq(REVISION), argThat(p -> p.get("field") instanceof int[] values && values.length == 1 && values[0] == 9));
+        assertThrows(Rejected.class, () -> ConfigurationPatch.apply(service, params("{\"field\":\"9\"}"), null));
+    }
     private static final String REVISION = "a".repeat(64);
     private static final String PID = "fixture.patch";
 
@@ -120,6 +135,43 @@ class ConfigurationPatchTest {
         JsonObject extra = params("{\"count\":\"1\"}"); extra.addProperty("execute", "forbidden");
         assertEquals("INVALID_ARGUMENT", bridge.handle(frame(extra)).get("error").getAsString());
         verify(service, never()).updateRevision(anyString(), anyString(), anyMap());
+    }
+
+    @Test void onlineUpdatesKeepPrimitiveArrayShapeAndOrderedCollections() throws Exception {
+        var service = service(attribute("array", Scalar.INTEGER, 4), attribute("list", Scalar.STRING, -4));
+        when(service.readRevision(PID).configuration().getConfigurationProperties())
+                .thenReturn(Map.of("array", new int[] {9}, "list", new java.util.ArrayList<>(List.of("old"))));
+        AtomicReference<Map<String, Object>> actual = new AtomicReference<>();
+        doAnswer(i -> { actual.set(i.getArgument(2)); return null; })
+                .when(service).updateRevision(eq(PID), eq(REVISION), anyMap());
+        var reply = bridge(service).handle(frame(params("{\"array\":[\"1\",\"2\"],\"list\":[\"\",\" spaced \"]}")));
+        assertTrue(reply.has("result"), reply.toString());
+        assertArrayEquals(new int[] {1,2}, (int[]) actual.get().get("array"));
+          assertInstanceOf(java.util.ArrayList.class, actual.get().get("list"),
+                  "a remote list edit must not rewrite the next Core snapshot as VECTOR");
+        assertEquals(List.of("", " spaced "), new java.util.ArrayList<>((java.util.Collection<?>)actual.get().get("list")));
+    }
+
+    @Test void oneElementAndLargerCollectionsKeepListOrVectorSnapshotShape() throws Exception {
+        for (int cardinality : new int[] {-1, -4}) {
+            for (boolean vector : new boolean[] {false, true}) {
+                var service = service(attribute("field", Scalar.STRING, cardinality));
+                java.util.List<String> current = vector ? new Vector<>(List.of("old"))
+                        : new java.util.ArrayList<>(List.of("old"));
+                when(service.readRevision(PID).configuration().getConfigurationProperties())
+                        .thenReturn(Map.of("field", current));
+                AtomicReference<Map<String, Object>> actual = new AtomicReference<>();
+                doAnswer(i -> { actual.set(i.getArgument(2)); return null; })
+                        .when(service).updateRevision(eq(PID), eq(REVISION), anyMap());
+                ConfigurationPatch.apply(service, params("{\"field\":[\" spaced \"]}"), null);
+                Object changed = actual.get().get("field");
+                assertEquals(vector, changed instanceof Vector<?>);
+                assertEquals(List.of(" spaced "), changed);
+                ConfigurationPatch.apply(service, params("{\"field\":[]}"), null);
+                assertEquals(vector, actual.get().get("field") instanceof Vector<?>);
+                assertTrue(((java.util.Collection<?>) actual.get().get("field")).isEmpty());
+            }
+        }
     }
 
     @Test void expiredAndStaleRequestsCannotBeginAWrite() throws Exception {

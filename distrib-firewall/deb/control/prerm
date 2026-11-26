@@ -9,76 +9,47 @@
 # SPDX-License-Identifier: EPL-2.0
 #
 
-echo ""
-echo "Uninstalling Kura firewall-only support..."
+set -euo pipefail
 
-set_kura_property() {
-    local key="$1"
-    local value="$2"
-    local properties_file=/opt/eclipse/kura/framework/kura.properties
-
-    if [ ! -f "$properties_file" ]; then
-        return
-    fi
-
-    if grep -q "^#*${key}=" "$properties_file"; then
-        sed -i "s|^#*${key}=.*|${key}=${value}|" "$properties_file"
-    else
-        echo "${key}=${value}" >> "$properties_file"
-    fi
+firewall_launcher_removal() {
+    /usr/bin/python3 -I -B - "$1" <<'KURA_FIREWALL_LAUNCHER_REMOVAL'
+raise RuntimeError("Firewall launcher removal helper was not embedded")
+KURA_FIREWALL_LAUNCHER_REMOVAL
 }
 
-flush_kernel_iptables() {
-    # firewall-only also pushes Kura chains + DROP policies into the live kernel.
-    # Uninstall must reset the kernel; otherwise SSH/web can stay locked out
-    # until the next reboot.
-    if ! command -v iptables > /dev/null 2>&1; then
-        return
-    fi
+case "${1:-}" in
+    remove) ;;
+    upgrade|failed-upgrade|deconfigure) exit 0 ;;
+    *) exit 0 ;;
+esac
 
-    echo "Flushing Kura-managed iptables rules from kernel..."
+CODE_DIR=/opt/eclipse/kura/libexec/addons/firewall
+source "${CODE_DIR}/sibling_registry.sh"
+update_sibling_registry check firewall /opt/eclipse kura
+/usr/bin/python3 -I -B "${CODE_DIR}/kura_network_options.py" firewall-only check
 
-    iptables -P INPUT ACCEPT 2>/dev/null || true
-    iptables -P FORWARD ACCEPT 2>/dev/null || true
-    iptables -P OUTPUT ACCEPT 2>/dev/null || true
-
-    for table in filter nat mangle raw; do
-        iptables -t "${table}" -F 2>/dev/null || true
-        iptables -t "${table}" -X 2>/dev/null || true
-    done
-
-    if command -v ip6tables > /dev/null 2>&1; then
-        ip6tables -P INPUT ACCEPT 2>/dev/null || true
-        ip6tables -P FORWARD ACCEPT 2>/dev/null || true
-        ip6tables -P OUTPUT ACCEPT 2>/dev/null || true
-        for table in filter mangle raw; do
-            ip6tables -t "${table}" -F 2>/dev/null || true
-            ip6tables -t "${table}" -X 2>/dev/null || true
-        done
-    fi
-}
-
-if command -v systemctl > /dev/null 2>&1; then
-    systemctl disable firewall > /dev/null 2>&1 || true
-    systemctl daemon-reload > /dev/null 2>&1 || true
+# Stop the Main that has loaded this provider before removing its bundles.
+state=$(systemctl show kura.service -p LoadState --value) || { [ "${state}" = not-found ] || exit 1; }
+[ -n "${state}" ] || exit 1
+if [ "${state}" != not-found ]; then
+    systemctl stop kura.service
 fi
 
-flush_kernel_iptables
+# Retire this package's launcher, even when a separate agent owns netfilter.
+# An administrator's replacement unit may serve an unrelated policy.
+fragment=$(systemctl show firewall.service -p FragmentPath --value)
+launcher_action=cancel
+case "${fragment}" in
+    /usr/lib/systemd/system/firewall.service|/lib/systemd/system/firewall.service)
+        overrides=$(systemctl show firewall.service -p DropInPaths -p ExecStop -p ExecStopPost --value)
+        if [ -z "${overrides}" ]; then
+            systemctl stop firewall.service
+            launcher_action=prepare
+        fi
+        ;;
+esac
+firewall_launcher_removal "$launcher_action"
 
-set_kura_property kura.have.firewall.admin false
-
-# De-register from the kura-core install-order registry, identically to every
-# other sibling. (postinst re-registers on a subsequent upgrade's configure.)
-deregister_sibling() {
-    local sibling_name="firewall"
-    local registry=/opt/eclipse/kura/framework/sibling-install-order
-    if [ -f "$registry" ]; then
-        echo "  Removing $sibling_name from sibling-install-order"
-        local tmp
-        tmp=$(mktemp 2>/dev/null || echo "$registry.tmp.$$")
-        grep -vFx "$sibling_name" "$registry" > "$tmp" 2>/dev/null || true
-        mv -f "$tmp" "$registry" 2>/dev/null || rm -f "$tmp"
-    fi
-}
-
-deregister_sibling
+# The live firewall also contains administrator rules. Removal is neither a
+# netfilter rollback nor permission to change an independent owner's policy.
+/usr/bin/python3 -I -B "${CODE_DIR}/kura_network_options.py" firewall-only remove

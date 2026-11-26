@@ -17,16 +17,20 @@ import java.security.KeyStore.PrivateKeyEntry;
 import java.security.KeyStore.TrustedCertificateEntry;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -38,6 +42,7 @@ import org.eclipse.kura.configuration.Password;
 import org.eclipse.kura.configuration.SelfConfiguringComponent;
 import org.eclipse.kura.crypto.CryptoService;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dhcp.ManagedDhcpClient.InterfaceConfiguration;
 import org.eclipse.kura.linux.net.util.LinuxNetworkUtil;
 import org.eclipse.kura.net.NetInterfaceStatus;
 import org.eclipse.kura.net.NetInterfaceType;
@@ -45,6 +50,8 @@ import org.eclipse.kura.net.NetworkService;
 import org.eclipse.kura.net.configuration.NetworkConfigurationServiceCommon;
 import org.eclipse.kura.net.dns.DnsServerService;
 import org.eclipse.kura.nm.NMDbusConnector;
+import org.eclipse.kura.linux.net.iptables.FirewallOwnership;
+import org.eclipse.kura.nm.NetworkOwnership;
 import org.eclipse.kura.nm.NetworkProperties;
 import org.eclipse.kura.nm.configuration.event.NetworkConfigurationChangeEvent;
 import org.eclipse.kura.nm.configuration.monitor.DhcpServerMonitor;
@@ -60,7 +67,8 @@ import org.osgi.service.event.EventAdmin;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
+public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org.eclipse.kura.net.transaction.NetworkWriterStateService,
+        org.eclipse.kura.net.transaction.NetworkConfigurationMetadataService {
 
     private static final Logger logger = LoggerFactory.getLogger(NMConfigurationServiceImpl.class);
 
@@ -76,7 +84,7 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
             .asList(NetInterfaceType.ETHERNET, NetInterfaceType.WIFI, NetInterfaceType.VLAN);
 
     private NetworkService networkService;
-    private DnsServerService dnsServer;
+    private final AtomicReference<DnsServerService> dnsServer = new AtomicReference<>();
     private EventAdmin eventAdmin;
     private CommandExecutorService commandExecutorService;
     private CryptoService cryptoService;
@@ -91,6 +99,9 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
     private NetworkProperties networkProperties;
 
     private NMDbusConnector nmDbusConnector;
+    private ScheduledExecutorService modemNatMonitor;
+    private NatTopology modemNatTopology;
+    private NatInterfaces appliedNatInterfaces;
 
     // ----------------------------------------------------------------
     //
@@ -148,7 +159,11 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
     }
 
     public void setDnsServerService(DnsServerService dnsServer) {
-        this.dnsServer = dnsServer;
+        this.dnsServer.set(dnsServer);
+    }
+
+    public void unsetDnsServerService(DnsServerService dnsServer) {
+        this.dnsServer.compareAndSet(dnsServer, null);
     }
 
     public void setSystemService(SystemService systemService) {
@@ -177,7 +192,8 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
 
         this.linuxNetworkUtil = new LinuxNetworkUtil(this.commandExecutorService);
         this.dhcpServerMonitor = new DhcpServerMonitor(this.commandExecutorService);
-        this.dnsServerMonitor = new DnsServerMonitor(this.dnsServer, this.commandExecutorService);
+        this.dnsServerMonitor = new DnsServerMonitor(this.commandExecutorService, this.dnsServer::get,
+                this.nmDbusConnector);
 
         if (Objects.nonNull(this.nmDbusConnector)) {
             try {
@@ -201,8 +217,9 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
         logger.info("Activate NetworkConfigurationService... Done.");
     }
 
-    public void deactivate(ComponentContext componentContext) {
+    public synchronized void deactivate(ComponentContext componentContext) {
         logger.info("Deactivate NetworkConfigurationService...");
+        stopModemNatMonitor();
         this.dhcpServerMonitor.stop();
         this.dhcpServerMonitor.clear();
 
@@ -212,18 +229,35 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
         logger.info("Deactivate NetworkConfigurationService... Done.");
     }
 
+    @Override public java.util.List<org.eclipse.kura.net.transaction.NetworkWriterStateService.LegacyFirewallFamily> observeLegacyFirewall() throws KuraException {
+        try {
+            return org.eclipse.kura.nm.NetworkOwnership.observeLegacyState(()->FirewallOwnership.observeLegacyState(()->java.util.List.of(
+                    org.eclipse.kura.linux.net.iptables.LinuxFirewall.observeExistingModel(),
+                    org.eclipse.kura.linux.net.iptables.LinuxFirewallIPv6.observeExistingModel())));
+        } catch(org.eclipse.kura.nm.NetworkOwnership.Refused | FirewallOwnership.Refused e){
+            throw new KuraException(KuraErrorCode.CONFIGURATION_ERROR,e.getMessage(),e);
+        }
+    }
+
+    @Override public void requireAgentQuiescent() throws KuraException {
+        // Do not hold the component monitor while draining backend callbacks.
+        try {
+            org.eclipse.kura.nm.NetworkOwnership.requireAgentQuiescent();
+            FirewallOwnership.requireAgentQuiescent();
+        } catch(org.eclipse.kura.nm.NetworkOwnership.Refused | FirewallOwnership.Refused e){
+            throw new KuraException(KuraErrorCode.CONFIGURATION_ERROR,e.getMessage(),e);
+        }
+    }
     public synchronized void update(Map<String, Object> receivedProperties) {
+        try(var lease=org.eclipse.kura.nm.NetworkOwnership.enterLegacy()){updateLegacy(receivedProperties);}
+        catch(org.eclipse.kura.nm.NetworkOwnership.Refused e){logger.warn("Network update refused: {}",e.getMessage());}
+    }
+    private void updateLegacy(Map<String, Object> receivedProperties) {
         logger.info("Update NetworkConfigurationService...");
         if (receivedProperties == null) {
             logger.debug("Received null properties...");
             return;
         }
-
-        this.dhcpServerMonitor.stop();
-        this.dhcpServerMonitor.clear();
-
-        this.dnsServerMonitor.stop();
-        this.dnsServerMonitor.clear();
 
         final Map<String, Object> modifiedProps = migrateModemConfigs(receivedProperties);
         final Set<String> interfaces = NetworkConfigurationServiceCommon
@@ -241,6 +275,18 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
                 }
             }
 
+            // A rejected NAT addition/removal must not stop monitors, mutate the
+            // cached configuration or invoke NM before ownership is admitted.
+            preflightFirewallNatRules(this.networkProperties.getProperties());
+            preflightFirewallNatRules(modifiedProps);
+            stopModemNatMonitor();
+
+            this.dhcpServerMonitor.stop();
+            this.dhcpServerMonitor.clear();
+
+            this.dnsServerMonitor.stop();
+            this.dnsServerMonitor.clear();
+
             mergeNetworkConfigurationProperties(modifiedProps, this.networkProperties.getProperties());
 
             this.networkProperties = new NetworkProperties(
@@ -250,7 +296,7 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
             decryptAndConvertCertificatesProperties(modifiedProps, interfaces);
 
             writeNetworkConfigurationSettings(modifiedProps);
-            writeFirewallNatRules(interfaces, modifiedProps);
+            writeFirewallNatRules(natTopology(this.networkProperties));
             writeDhcpServerConfiguration(interfaces);
             this.dnsServerMonitor.setNetworkProperties(this.networkProperties);
 
@@ -408,9 +454,21 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
     @SuppressWarnings("restriction")
     public synchronized ComponentConfiguration getConfiguration() throws KuraException {
 
-        return NetworkConfigurationServiceCommon.getConfiguration(NetworkConfigurationServiceCommon.PID,
-                this.networkProperties.getProperties(), Optional.empty());
+        ComponentConfiguration configuration = NetworkConfigurationServiceCommon.getConfiguration(
+                NetworkConfigurationServiceCommon.PID, this.networkProperties.getProperties(), Optional.empty());
+        // update() caches received CM properties before converting the separate backend write map.
+        ((org.eclipse.kura.core.configuration.ComponentConfigurationImpl) configuration).setLogicalPasswords(false);
+        return configuration;
 
+    }
+    @Override
+    public ComponentConfiguration describeConfirmedConfiguration(Map<String,Object> properties) throws KuraException {
+        Map<String,Object> detached=new HashMap<>(properties);
+        var configuration=new org.eclipse.kura.core.configuration.ComponentConfigurationImpl(
+            NetworkConfigurationServiceCommon.PID,
+            NetworkConfigurationServiceCommon.getDefinition(detached,Optional.empty()),detached);
+        configuration.setLogicalPasswords(true);
+        return configuration;
     }
 
     private void mergeNetworkConfigurationProperties(final Map<String, Object> source, final Map<String, Object> dest) {
@@ -434,56 +492,124 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
         }
     }
 
-    private void writeFirewallNatRules(Set<String> interfaceIds, Map<String, Object> properties) {
-        List<String> wanInterfaceNames = new LinkedList<>();
-        List<String> natInterfaceNames = new LinkedList<>();
-
-        interfaceIds.forEach(interfaceId -> {
-            String interfaceName = getInterfaceName(properties, interfaceId);
-
-            if (isWanInterface(interfaceId)) {
-                wanInterfaceNames.add(interfaceName);
-            }
-
-            if (isNatValid(interfaceId)) {
-                natInterfaceNames.add(interfaceName);
-            }
-        });
-
-        try {
-            FirewallNatConfigWriter firewallNatConfigWriter = new FirewallNatConfigWriter(this.commandExecutorService,
-                    wanInterfaceNames, natInterfaceNames);
-            firewallNatConfigWriter.writeConfiguration();
-        } catch (KuraException e) {
-            logger.error("Failed to write NAT configuration.", e);
+    private void preflightFirewallNatRules(Map<String, Object> properties) throws KuraException {
+        if (FirewallOwnership.isAgentOwned()) {
+            var topology = natTopology(new NetworkProperties(properties));
+            // Missing runtime interfaces must not bypass agent-ownership admission.
+            FirewallNatConfigWriter.preflightOwnership(topology.wanIds(), topology.lanIds());
         }
     }
 
-    private String getInterfaceName(Map<String, Object> properties, String interfaceId) {
-        // I don't like it, really. If the interface is not up, NM will return an empty
-        // string.
-        // We should wait until the connection is up, before applying the nat rule.
-        String interfaceName = "";
-        try {
-            interfaceName = this.nmDbusConnector.getInterfaceName(interfaceId);
-        } catch (DBusException e) {
-            logger.debug("Cannot retrieve information for {} interface", interfaceId, e);
-        }
-        if (Objects.isNull(interfaceName) || interfaceName.isEmpty()) {
-            NetInterfaceType type = NetInterfaceType
-                    .valueOf((String) properties.get(String.format(PREFIX + "%s.type", interfaceId)));
-            if (NetInterfaceType.MODEM.equals(type)) {
-                Integer pppNum = (Integer) properties.get(String.format(PREFIX + "%s.config.pppNum", interfaceId));
-                interfaceName = "ppp" + pppNum;
-            } else {
-                interfaceName = interfaceId;
-            }
-        }
-        return interfaceName;
+    private record NatTopology(List<String> wanIds, List<String> lanIds, Set<String> modems) {
     }
 
-    private boolean isWanInterface(String interfaceName) {
-        Optional<NetInterfaceStatus> status = getNetInterfaceStatus(interfaceName);
+    private record NatInterfaces(List<String> wan, List<String> lan) {
+    }
+
+    private static NatTopology natTopology(NetworkProperties properties) {
+        List<String> wan = new ArrayList<>();
+        List<String> lan = new ArrayList<>();
+        Set<String> modems = new HashSet<>();
+        for (String id : NetworkConfigurationServiceCommon.getNetworkInterfaceNamesInConfig(properties.getProperties())
+                .stream().sorted().toList()) {
+            boolean wanInterface = isWanInterface(id, properties);
+            boolean lanInterface = isNatValid(id, properties);
+            if (wanInterface) {
+                wan.add(id);
+            }
+            if (lanInterface) {
+                lan.add(id);
+            }
+            if ((wanInterface || lanInterface) && NetworkConfigurationServiceCommon
+                    .getNetworkTypeFromProperties(id, properties.getProperties()).orElse(NetInterfaceType.UNKNOWN)
+                    == NetInterfaceType.MODEM) {
+                modems.add(id);
+            }
+        }
+        if (wan.isEmpty() || lan.isEmpty()) {
+            modems.clear();
+        }
+        return new NatTopology(List.copyOf(wan), List.copyOf(lan), Set.copyOf(modems));
+    }
+
+    private NatInterfaces observeNatInterfaces(NatTopology topology) throws DBusException {
+        if (topology.modems().isEmpty()) {
+            return new NatInterfaces(topology.wanIds(), topology.lanIds());
+        }
+        if (this.nmDbusConnector == null) {
+            throw new DBusException("NetworkManager connector unavailable for modem NAT");
+        }
+        Map<String, String> live = this.nmDbusConnector.getActiveIpv4ModemInterfaces(topology.modems());
+        return new NatInterfaces(resolveEndpoints(topology.wanIds(), topology.modems(), live),
+                resolveEndpoints(topology.lanIds(), topology.modems(), live));
+    }
+
+    private static List<String> resolveEndpoints(List<String> identifiers, Set<String> modems,
+            Map<String, String> live) {
+        return identifiers.stream().map(id -> modems.contains(id) ? live.get(id) : id).filter(Objects::nonNull)
+                .distinct().sorted().toList();
+    }
+
+    private void writeFirewallNatRules(NatTopology topology) throws KuraException {
+        FirewallNatConfigWriter.preflightOwnership(topology.wanIds(), topology.lanIds());
+        NatInterfaces interfaces;
+        try {
+            interfaces = observeNatInterfaces(topology);
+        } catch (DBusException | DBusExecutionException e) {
+            throw new KuraException(KuraErrorCode.CONFIGURATION_ERROR, "Cannot observe modem NAT interfaces", e);
+        }
+        publishNatInterfaces(interfaces);
+        if (!topology.modems().isEmpty() && !FirewallOwnership.isAgentOwned()) {
+            this.modemNatTopology = topology;
+            this.appliedNatInterfaces = interfaces;
+            this.modemNatMonitor = Executors.newSingleThreadScheduledExecutor(
+                    Thread.ofVirtual().name("kura-modem-nat").factory());
+            this.modemNatMonitor.scheduleWithFixedDelay(() -> refreshModemNat(topology), 5, 5, TimeUnit.SECONDS);
+        }
+    }
+
+    private void publishNatInterfaces(NatInterfaces interfaces) throws KuraException {
+        new FirewallNatConfigWriter(this.commandExecutorService, interfaces.wan(), interfaces.lan())
+                .writeConfiguration();
+    }
+
+    private synchronized void refreshModemNat(NatTopology topology) {
+        if (topology == null || this.modemNatTopology != topology) {
+            return;
+        }
+        try (var lease = NetworkOwnership.enterLegacy()) {
+            if (FirewallOwnership.isAgentOwned()) {
+                stopModemNatMonitor();
+                return;
+            }
+            NatInterfaces observed = observeNatInterfaces(topology);
+            if (!observed.equals(this.appliedNatInterfaces)) {
+                publishNatInterfaces(observed);
+                this.appliedNatInterfaces = observed;
+            }
+        } catch (DBusException | DBusExecutionException e) {
+            // An incomplete observation gives no authority to replace the applied rules.
+            logger.debug("Cannot refresh the modem NAT link observation", e);
+        } catch (NetworkOwnership.Refused | FirewallOwnership.Refused e) {
+            stopModemNatMonitor();
+        } catch (KuraException | IllegalStateException e) {
+            // A failed legacy firewall write can have taken effect. Never retry it from the monitor.
+            stopModemNatMonitor();
+            logger.error("Stopped modem NAT updates after an unconfirmed rule change", e);
+        }
+    }
+
+    private void stopModemNatMonitor() {
+        this.modemNatTopology = null;
+        this.appliedNatInterfaces = null;
+        if (this.modemNatMonitor != null) {
+            this.modemNatMonitor.shutdown();
+            this.modemNatMonitor = null;
+        }
+    }
+
+    private static boolean isWanInterface(String interfaceName, NetworkProperties properties) {
+        Optional<NetInterfaceStatus> status = getNetInterfaceStatus(interfaceName, properties);
 
         if (status.isPresent()) {
             return status.get() == NetInterfaceStatus.netIPv4StatusEnabledWAN;
@@ -491,12 +617,12 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
         return false;
     }
 
-    private boolean isNatValid(String interfaceName) {
+    private static boolean isNatValid(String interfaceName, NetworkProperties properties) {
         Optional<NetInterfaceType> type = NetworkConfigurationServiceCommon.getNetworkTypeFromProperties(interfaceName,
-                this.networkProperties.getProperties());
-        Optional<Boolean> isNatEnabled = this.networkProperties.getOpt(Boolean.class,
+                properties.getProperties());
+        Optional<Boolean> isNatEnabled = properties.getOpt(Boolean.class,
                 "net.interface.%s.config.nat.enabled", interfaceName);
-        Optional<NetInterfaceStatus> status = getNetInterfaceStatus(interfaceName);
+        Optional<NetInterfaceStatus> status = getNetInterfaceStatus(interfaceName, properties);
 
         if (type.isPresent() && isNatEnabled.isPresent() && status.isPresent()) {
             boolean isSupportedType = SUPPORTED_NAT_INTERFACE_TYPES.contains(type.get());
@@ -510,6 +636,23 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
     }
 
     private void writeDhcpServerConfiguration(Set<String> interfaceNames) {
+        if (this.dhcpServerMonitor.usesManagedConfiguration()) {
+            List<InterfaceConfiguration> configurations = new ArrayList<>();
+            try {
+                Set<String> configured = NetworkConfigurationServiceCommon
+                        .getNetworkInterfaceNamesInConfig(this.networkProperties.getProperties());
+                for (String interfaceName : configured) {
+                    if (isDhcpServerValid(interfaceName)) {
+                        configurations.add(buildDhcpServerConfigWriter(interfaceName, this.networkProperties)
+                                .buildManagedConfiguration());
+                    }
+                }
+                this.dhcpServerMonitor.setManagedConfiguration(configurations);
+            } catch (UnknownHostException | KuraException e) {
+                logger.error("Failed to prepare the managed DHCP server configuration", e);
+            }
+            return;
+        }
         interfaceNames.forEach(interfaceName -> {
             if (isDhcpServerValid(interfaceName)) {
                 DhcpServerConfigWriter dhcpServerConfigWriter = buildDhcpServerConfigWriter(interfaceName,
@@ -556,7 +699,11 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent {
     }
 
     private Optional<NetInterfaceStatus> getNetInterfaceStatus(String interfaceName) {
-        Optional<String> interfaceStatus = this.networkProperties.getOpt(String.class,
+        return getNetInterfaceStatus(interfaceName, this.networkProperties);
+    }
+
+    private static Optional<NetInterfaceStatus> getNetInterfaceStatus(String interfaceName, NetworkProperties properties) {
+        Optional<String> interfaceStatus = properties.getOpt(String.class,
                 "net.interface.%s.config.ip4.status", interfaceName);
         if (interfaceStatus.isPresent()) {
             return Optional.of(NetInterfaceStatus.valueOf(interfaceStatus.get()));

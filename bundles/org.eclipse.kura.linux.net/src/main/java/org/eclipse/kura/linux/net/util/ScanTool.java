@@ -13,24 +13,50 @@
 
 package org.eclipse.kura.linux.net.util;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.util.Collection;
 
 import org.eclipse.kura.KuraException;
+import org.eclipse.kura.KuraIOException;
+import org.eclipse.kura.executor.Command;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.linux.net.wifi.WifiOptions;
 
 public abstract class ScanTool {
 
     public static IScanTool get(String ifaceName, CommandExecutorService executorService) throws KuraException {
-        Collection<String> supportedWifiOptions = new WifiOptions(executorService).getSupportedOptions(ifaceName);
-        IScanTool scanTool = null;
-        if (!supportedWifiOptions.isEmpty()) {
-            if (supportedWifiOptions.contains(WifiOptions.WIFI_MANAGED_DRIVER_NL80211)) {
-                scanTool = new IwScanTool(ifaceName, executorService);
-            } else if (supportedWifiOptions.contains(WifiOptions.WIFI_MANAGED_DRIVER_WEXT)) {
-                scanTool = new IwlistScanTool(ifaceName, executorService);
-            }
+        return select(ifaceName, executorService, false);
+    }
+
+    public static IScanTool getCachedReader(String ifaceName, CommandExecutorService executorService) {
+        return select(ifaceName, executorService, true);
+    }
+
+    private static IScanTool select(String ifaceName, CommandExecutorService executorService, boolean cached) {
+        WifiOptions options = new WifiOptions(executorService);
+        Collection<String> drivers = cached ? options.probeSupportedOptions(ifaceName) : options.getSupportedOptions(ifaceName);
+        if (drivers.contains(WifiOptions.WIFI_MANAGED_DRIVER_NL80211)) {
+            IwScanTool tool = new IwScanTool(ifaceName, executorService);
+            return cached ? tool::readCached : tool;
         }
-        return scanTool;
+        if (drivers.contains(WifiOptions.WIFI_MANAGED_DRIVER_WEXT)) {
+            IwlistScanTool tool = new IwlistScanTool(ifaceName, executorService);
+            return cached ? tool::readCached : tool;
+        }
+        return null;
+    }
+
+    static InputStream readOutput(String[] args, int timeout, CommandExecutorService executor) throws KuraException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        Command command = new Command(args);
+        command.setOutputStream(output);
+        command.setTimeout(timeout);
+        var result = executor.execute(command);
+        if (result.isTimedout() || !result.getExitStatus().isSuccessful()) {
+            throw new KuraIOException("Failed to read Wi-Fi scan cache using " + args[0]);
+        }
+        return new ByteArrayInputStream(output.toByteArray());
     }
 }

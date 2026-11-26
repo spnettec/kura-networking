@@ -105,27 +105,49 @@
                     </execution>
                 </executions>
             </plugin>
+            <!-- Read the HEAD belonging to this checkout, including linked worktrees. -->
             <plugin>
-                <groupId>io.github.git-commit-id</groupId>
-                <artifactId>git-commit-id-maven-plugin</artifactId>
-                <version>9.0.1</version>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
                 <executions>
                     <execution>
-                        <id>get-the-git-infos</id>
-                        <goals>
-                            <goal>revision</goal>
-                        </goals>
+                        <id>read-package-git-head</id>
                         <phase>initialize</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <exportAntProperties>true</exportAntProperties>
+                            <target>
+                                <exec executable="git" dir="${project.basedir}" newenvironment="true"
+                                      failonerror="true" outputproperty="git.commit.id.abbrev">
+                                    <env key="PATH" value="${env.PATH}"/>
+                                    <arg value="rev-parse"/>
+                                    <arg value="--short=7"/>
+                                    <arg value="--verify"/>
+                                    <arg value="HEAD"/>
+                                </exec>
+                            </target>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>pair-typed-modem-provider</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target>
+                                <copy overwrite="true" todir="${project.build.directory}/paired-control">
+                                    <fileset dir="${project.basedir}/deb/control"/>
+                                </copy>
+                                <exec executable="python3" failonerror="true">
+                                    <arg value="${project.basedir}/../distrib/prepare-modem-provider.py"/>
+                                    <arg value="${project.build.directory}/plugins/${org.eclipse.kura.linux.net.name}-${project.version}.jar"/>
+                                    <arg value="${project.build.directory}/modem-provider.json"/>
+                                    <arg value="${project.build.directory}/paired-control/preinst"/>
+                                </exec>
+                            </target>
+                        </configuration>
                     </execution>
                 </executions>
-                <configuration>
-                    <injectAllReactorProjects>true</injectAllReactorProjects>
-                    <generateGitPropertiesFile>false</generateGitPropertiesFile>
-                    <skipPoms>false</skipPoms>
-                    <includeOnlyProperties>
-                        <includeOnlyProperty>^git.commit.id.abbrev$</includeOnlyProperty>
-                    </includeOnlyProperties>
-                </configuration>
             </plugin>
             <plugin>
                 <artifactId>maven-dependency-plugin</artifactId>
@@ -161,9 +183,20 @@
                             <deb>${basedir}/target/deb/${package.name}-${package.version}-${package.revision}_${deb.architecture}.deb</deb>
                             <snapshotExpand>true</snapshotExpand>
                             <snapshotTemplate>${package.snapshot}</snapshotTemplate>
-                            <controlDir>${project.basedir}/deb/control</controlDir>
+                            <controlDir>${project.build.directory}/paired-control</controlDir>
                             <skipPOMs>false</skipPOMs>
                             <dataSet>
+                                <data>
+                                    <src>${project.build.directory}/modem-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-firewall-only</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
                                 <data>
                                     <src>${basedir}/target/plugins/${org.eclipse.kura.linux.net.name}-${project.version}.jar</src>
                                     <dst>${org.eclipse.kura.linux.net.name}-${project.version}.jar</dst>
@@ -171,9 +204,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -183,9 +216,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -195,9 +228,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -207,9 +240,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.5s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -218,7 +251,7 @@
                                     <dst>customize_firewall_snapshot.py</dst>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-firewall-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/firewall</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -241,6 +274,61 @@
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>700</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/../distrib/src/main/resources/scripts/kura_firewall_boot.py</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/firewall</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/../distrib/src/main/resources/scripts/kura_network_options.py</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/firewall</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/../distrib/src/main/resources/scripts/kura_firewall_state.py</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/firewall</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/../distrib/src/main/resources/scripts/kura_firewall_maintenance.py</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/firewall</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/../distrib/src/main/resources/scripts/sibling_registry.sh</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/firewall</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>755</filemode>
                                     </mapper>
                                 </data>
                             </dataSet>

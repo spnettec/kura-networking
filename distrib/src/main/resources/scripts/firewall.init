@@ -15,29 +15,59 @@
 #
 # iptables-restore script
 #
-iptables_config_file=/etc/sysconfig/iptables
+set -eo pipefail
+
+# The durable ownership marker inhibits only this legacy writer. Do not infer
+# ownership from agent availability or restore old rules when the agent is down.
+if ! KURA_FIREWALL_HOME=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd); then
+    echo "Cannot determine the Kura firewall ownership location" >&2
+    exit 1
+fi
+if [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
+        [ -e "${KURA_FIREWALL_HOME}/framework/firewall-owner-agent" ] ||
+        [ -L "${KURA_FIREWALL_HOME}/framework/firewall-owner-agent" ]; then
+    echo "Agent owns the firewall; preserving rules and legacy backups"
+    [ "$#" -eq 0 ]
+    exit
+fi
+
+if [ "$#" -eq 0 ]; then
+    exec /usr/bin/python3 -I -B "${KURA_FIREWALL_HOME}/libexec/addons/networking/kura_firewall_boot.py" networking
+fi
+if [ "$#" -ne 3 ] || [ "$1" != --configure ] || [ "$(id -u)" -ne 0 ]; then
+    echo "Invalid firewall configuration entrypoint" >&2
+    exit 1
+fi
+case "$2 $3" in
+    "0 0"|"0 1"|"1 0"|"1 1") ;;
+    *) echo "Invalid firewall boot forwarding state" >&2; exit 1 ;;
+esac
+
 ipforward_file=/proc/sys/net/ipv4/ip_forward
-ip6tables_config_file=/etc/sysconfig/ip6tables
 ip6forward_file=/proc/sys/net/ipv6/conf/all/forwarding
-enable_ipforwarding=false;
+
+ensure_chain_link() {
+    local executable="$1" table="$2" parent="$3" child="$4"
+    if "$executable" -C "$parent" -j "$child" -t "$table" >/dev/null 2>&1; then
+        return
+    fi
+    if ! "$executable" -S "$child" -t "$table" >/dev/null 2>&1; then
+        "$executable" -N "$child" -t "$table"
+    fi
+    "$executable" -I "$parent" -t "$table" -j "$child"
+}
 
 create_filter_chains() {
     iptables_command="$1"
 	# create custom chains if needed
 	custom_filter_chains=(input-kura output-kura forward-kura)
 	for custom_chain in "${custom_filter_chains[@]}"; do
-	    chain=("${custom_chain//-/ }")
-	    if ! "$iptables_command" -C "${chain[0]^^}" -j "$custom_chain" -t filter > /dev/null 2>&1; then
-	        "$iptables_command" -N "$custom_chain" -t filter > /dev/null 2>&1
-	        "$iptables_command" -I "${chain[0]^^}" -t filter -j "$custom_chain" > /dev/null 2>&1
-	    fi
+	    chain="${custom_chain%%-*}"
+	    ensure_chain_link "$iptables_command" filter "${chain^^}" "$custom_chain"
 	done
 	custom_filter_chains=(forward-kura-pf forward-kura-ipf)
 	for custom_chain in "${custom_filter_chains[@]}"; do
-	    if ! "$iptables_command" -C forward-kura -j "$custom_chain" -t filter > /dev/null 2>&1; then
-	        "$iptables_command" -N "$custom_chain" -t filter > /dev/null 2>&1
-	        "$iptables_command" -I forward-kura -t filter -j "$custom_chain" > /dev/null 2>&1
-	    fi
+	    ensure_chain_link "$iptables_command" filter forward-kura "$custom_chain"
 	done
 }
 
@@ -45,22 +75,13 @@ create_nat_chains() {
     iptables_command="$1"
 	custom_nat_chains=(prerouting-kura postrouting-kura input-kura output-kura)
 	for custom_chain in "${custom_nat_chains[@]}"; do
-	    chain=("${custom_chain//-/ }")
-	    if ! "$iptables_command" -C "${chain[0]^^}" -j "$custom_chain" -t nat > /dev/null 2>&1; then
-	        "$iptables_command" -N "$custom_chain" -t nat > /dev/null 2>&1
-	        "$iptables_command" -I "${chain[0]^^}" -t nat -j "$custom_chain" > /dev/null 2>&1
-	    fi
+	    chain="${custom_chain%%-*}"
+	    ensure_chain_link "$iptables_command" nat "${chain^^}" "$custom_chain"
 	done
-	if ! "$iptables_command" -C prerouting-kura -j prerouting-kura-pf -t nat > /dev/null 2>&1; then
-	    "$iptables_command" -N prerouting-kura-pf -t nat > /dev/null 2>&1
-	    "$iptables_command" -I prerouting-kura -t nat -j prerouting-kura-pf > /dev/null 2>&1
-	fi
+	ensure_chain_link "$iptables_command" nat prerouting-kura prerouting-kura-pf
 	custom_nat_chains=(postrouting-kura-pf postrouting-kura-ipf)
 	for custom_chain in "${custom_nat_chains[@]}"; do
-	    if ! "$iptables_command" -C postrouting-kura -j "$custom_chain" -t nat > /dev/null 2>&1; then
-	        "$iptables_command" -N "$custom_chain" -t nat > /dev/null 2>&1
-	        "$iptables_command" -I postrouting-kura -t nat -j "$custom_chain" > /dev/null 2>&1
-	    fi
+	    ensure_chain_link "$iptables_command" nat postrouting-kura "$custom_chain"
 	done
 }
 
@@ -68,11 +89,8 @@ create_mangle_chains() {
 	iptables_command="$1"
 	custom_mangle_chains=(prerouting-kura postrouting-kura input-kura output-kura forward-kura)
 	for custom_chain in "${custom_mangle_chains[@]}"; do
-	    chain=("${custom_chain//-/ }")
-	    if ! "$iptables_command" -C "${chain[0]^^}" -j "$custom_chain" -t mangle > /dev/null 2>&1; then
-	        "$iptables_command" -N "$custom_chain" -t mangle > /dev/null 2>&1
-	        "$iptables_command" -I "${chain[0]^^}" -t mangle -j "$custom_chain" > /dev/null 2>&1
-	    fi
+	    chain="${custom_chain%%-*}"
+	    ensure_chain_link "$iptables_command" mangle "${chain^^}" "$custom_chain"
 	done
 }
 
@@ -93,43 +111,16 @@ configure_policies() {
 	fi
 }
 
-configure_ip_forwarding() {
-    config_file="$1"
-    ipforward_config_file="$2"
-    enable_ipforwarding=false
-	# enable ip forwarding if needed
-	if [ -f "$config_file" ]; then
-		while IFS='' read -r line || [[ -n "$line" ]]; do
-		    if [[ $line =~ "-A forward-kura" ]]; then
-		        enable_ipforwarding=true
-		        break
-		    fi
-		done < "$config_file"
-	fi
-	if [ "$enable_ipforwarding" = true ]; then
-	    echo "1" > "$ipforward_config_file"
-	else
-	    echo "0" > "$ipforward_config_file"
-	fi
-}
-
-if [ -f $iptables_config_file ]; then
-	iptables-restore < $iptables_config_file
-fi
-if [ -f $ip6tables_config_file ]; then
-	ip6tables-restore < $ip6tables_config_file
-fi
-
 configure_iptables() {
     create_filter_chains "$1"
     create_nat_chains "$1"
     create_mangle_chains "$1"
     configure_policies "$1"
-    configure_ip_forwarding "$2" "$3"
+    printf '%s\n' "$2" > "$3"
 }
 
-configure_iptables iptables "$iptables_config_file" "$ipforward_file"
-configure_iptables ip6tables "$ip6tables_config_file" "$ip6forward_file"
+configure_iptables iptables "$2" "$ipforward_file"
+configure_iptables ip6tables "$3" "$ip6forward_file"
 
 # source a custom firewall script
 if [ -f /etc/init.d/firewall_cust ]; then

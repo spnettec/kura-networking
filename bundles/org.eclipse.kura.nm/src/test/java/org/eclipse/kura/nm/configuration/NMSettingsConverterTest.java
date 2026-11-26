@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -57,6 +58,29 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 public class NMSettingsConverterTest {
+
+
+    @Test
+    public void wanPriorityUsesInt32DnsAndInt64RouteMetricForBothFamilies() {
+        for (int priority : new int[] {-1, 0, 30, Integer.MAX_VALUE - 1}) {
+            Map<String, Object> properties = new HashMap<>();
+            properties.put("net.interface.eth0.config.ip4.status", "netIPv4StatusEnabledWAN");
+            properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledWAN");
+            properties.put("net.interface.eth0.config.dhcpClient4.enabled", true);
+            properties.put("net.interface.eth0.config.dhcpClient6.enabled", true);
+            properties.put("net.interface.eth0.config.ip4.wan.priority", priority);
+            properties.put("net.interface.eth0.config.ip6.wan.priority", priority);
+            NetworkProperties source = new NetworkProperties(properties);
+            for (Map<String, Variant<?>> settings : List.of(
+                    NMSettingsConverter.buildIpv4Settings(source, "eth0"),
+                    NMSettingsConverter.buildIpv6Settings(source, "eth0", this.nmVersion))) {
+                assertEquals("i", settings.get("dns-priority").getSig());
+                assertEquals(priority == -1 ? 0 : priority + 1, settings.get("dns-priority").getValue());
+                assertEquals("x", settings.get("route-metric").getSig());
+                assertEquals(priority == -1 ? -1L : (long) priority + 1, settings.get("route-metric").getValue());
+            }
+        }
+    }
 
     private static final String PEM_PRIVATE_KEY =
             "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDFWXYxR1zfnzpeO1771SosgCRhzyANqqxH600iLajJww+o1QeKR5n08INKBBNRRW6bCJpPNA5XNLl9ucnu/Bl2CIZ/NeAyFHtau+8kYrkT5wp/g2FCKIPqNAOUik2N7rEPB6FPm0FTWjlBUz2qRIQ7Szdqbw6ZXgK2Zn15MPb+CLjum2biqv1YPxaFnrPhHO2APVSu+xYEB90byFgGWEfL8qY+BAycVmNxPzq4C3LRdJwvCUvsMhcnNhpN0ZHg0ujAFEeQLZXm3SXZGvAQat5IAZLHxIQbUSeJjt1H2yWwkxrNoSMpwOGyAiUTiPAKwpfT2ab1cJZXILWF1+QmNC3tAgMBAAECggEABCT7CHMqDiU9y9KANl1HIfwc1PWk6OSQykndKtLmOvdUx+kcVTdoJoLpfT6l7dawLl/Xj3ILePLXP3ST6jjRVYpl+l9opPjO09kV5feCQ7kNP+ovknzYzkC/EhSsoEbAWqGbjET2Gll+MAIsdhbVAi5mhA3Nb4caNgHIyxsTMXHidl/BwaxkLyv4RWOiPxQPA1XFCTGX9b3KcIDte8hRvEuK7mD6V6VKMm0ArxJgJXtOQ/dhH4Jhra/RH3Y3NjszgP2OW18z71/Yeud18ykNNgzrX2EkXAYXulfa9O4Yfi/k3TttP3QxItbRD+VetZCvQj3jHaG1Ly3dJRGhC2xaOQKBgQD+R7g8FHxjihpJt3bSZNClftRl3bY/4jRV7MBXNC7XA9zj3zNp5R6JCV9PAI5CyY1lhOq+pHfDggufcQZlSC6h4n6b0rj+b2vxbNBy8efQUDtgQw7QfunPGYs+OHPpNK7JGYUezbIw0PV7ahxiD6ncG6DibnNInEeyBC5AJ803LwKBgQDGryr1wOE15Q/lH+XPPf+cclDC/vKpp3Fm4btzSWrOyQWh+yxKGd5dmeRk0h2cDp92jOAHNjLVA0ejvcQUIwew+DYRnXJe/YDvOijFWW+LDRdm/oPcqtjzrfFd1ROQRSeEB0R/BF4m1EDcLligs3N3pWiBEWs/HYdJuIRhK2PlowKBgDh4AOgGvKD2WGQqhA6xKMy3379Hf2OsfmbejtBO3GAPkYxhUu+fXCqelDXdL7qRO/9hhygTKi2WwbIEzaDMaN62h9te7opCgDw7KAd+xTYzuxvjiHSw2oeNaqjErKkLdA1gx3lRwNKqdPmVVPxJ8jTZRd9DHALyAdH8r7C7pg0tAoGBAJIc1/cK9ZRw9BOINbUG3yfqWcJNQ5/IZ/lFIFlUMJwJ8X6B/Lwx8fnb5r7OVsAhcNv6Ffa3wQIt+01LjRtR96IJp5mktCtvOpazqrAXaZRU+FTh748khZAO52YeANkkQj8yKQlP6P2dMmW6H6tuzQe8OPJSIRC1YnywmYnsIvcJAoGAHLoik8+9ej4zcFnO2xTve6cvEym/sISnlE5GLC2sYomG6cxDnMq4DWL3tVBbBnOCkany+p0oWuhSGsbnEWVDHvA3Wo3uuY7NdL3iTPhIHbZ+0AkgjHT99LYZHr4lhTJP8XU6UKT15aDJyljvRFuWrcHKrQ18VSiIwOQoQzbAVAc=";
@@ -228,7 +252,7 @@ public class NMSettingsConverterTest {
         thenNoExceptionOccurred();
         thenResultingMapContains("method", "auto");
         thenResultingMapContains("route-metric", new Variant<>((long) 31).getValue());
-        thenResultingMapContains("dns-priority", new Variant<>((long) 31).getValue());
+        thenResultingMapContains("dns-priority", new Variant<>(31).getValue());
     }
 
     @Test
@@ -243,7 +267,7 @@ public class NMSettingsConverterTest {
         thenNoExceptionOccurred();
         thenResultingMapContains("method", "auto");
         thenResultingMapContains("route-metric", new Variant<>((long) -1).getValue());
-        thenResultingMapContains("dns-priority", new Variant<>((long) 0).getValue());
+        thenResultingMapContains("dns-priority", new Variant<>(0).getValue());
     }
 
     @Test
@@ -258,7 +282,7 @@ public class NMSettingsConverterTest {
         thenNoExceptionOccurred();
         thenResultingMapContains("method", "auto");
         thenResultingMapContains("route-metric", new Variant<>((long) 1).getValue());
-        thenResultingMapContains("dns-priority", new Variant<>((long) 1).getValue());
+        thenResultingMapContains("dns-priority", new Variant<>(1).getValue());
     }
 
     @Test
@@ -273,7 +297,7 @@ public class NMSettingsConverterTest {
         thenNoExceptionOccurred();
         thenResultingMapContains("method", "auto");
         thenResultingMapContains("route-metric", new Variant<>((long) Integer.MAX_VALUE).getValue());
-        thenResultingMapContains("dns-priority", new Variant<>((long) Integer.MAX_VALUE).getValue());
+        thenResultingMapContains("dns-priority", new Variant<>(Integer.MAX_VALUE).getValue());
     }
 
     @Test
@@ -322,7 +346,7 @@ public class NMSettingsConverterTest {
         thenNoExceptionOccurred();
         thenResultingMapContains("method", "auto");
         thenResultingMapContains("route-metric", new Variant<>((long) 31).getValue());
-        thenResultingMapContains("dns-priority", new Variant<>((long) 31).getValue());
+        thenResultingMapContains("dns-priority", new Variant<>(31).getValue());
     }
 
     @Test
@@ -337,7 +361,7 @@ public class NMSettingsConverterTest {
         thenNoExceptionOccurred();
         thenResultingMapContains("method", "auto");
         thenResultingMapContains("route-metric", new Variant<>((long) -1).getValue());
-        thenResultingMapContains("dns-priority", new Variant<>((long) 0).getValue());
+        thenResultingMapContains("dns-priority", new Variant<>(0).getValue());
     }
 
     @Test
@@ -352,7 +376,7 @@ public class NMSettingsConverterTest {
         thenNoExceptionOccurred();
         thenResultingMapContains("method", "auto");
         thenResultingMapContains("route-metric", new Variant<>((long) 1).getValue());
-        thenResultingMapContains("dns-priority", new Variant<>((long) 1).getValue());
+        thenResultingMapContains("dns-priority", new Variant<>(1).getValue());
     }
 
     @Test
@@ -384,7 +408,7 @@ public class NMSettingsConverterTest {
         thenNoExceptionOccurred();
         thenResultingMapContains("method", "auto");
         thenResultingMapContains("route-metric", new Variant<>((long) Integer.MAX_VALUE).getValue());
-        thenResultingMapContains("dns-priority", new Variant<>((long) Integer.MAX_VALUE).getValue());
+        thenResultingMapContains("dns-priority", new Variant<>(Integer.MAX_VALUE).getValue());
     }
 
     @Test
@@ -484,6 +508,22 @@ public class NMSettingsConverterTest {
         thenResultingMapContains("method", "auto");
         thenResultingMapContains("ignore-auto-dns", true);
         thenResultingMapContains("ignore-auto-routes", true);
+    }
+
+    @Test
+    void sharedModeUsesNetworkManagerDelegationOnlyOnLan() {
+        givenMapWith("net.interface.wlan0.config.ip6.address.method", "netIPv6MethodShared");
+        givenMapWith("net.interface.wlan0.config.ip6.status", "netIPv6StatusEnabledLAN");
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+
+        whenBuildIpv6SettingsIsRunWith(this.networkProperties, "wlan0", this.nmVersion);
+        thenNoExceptionOccurred();
+        thenResultingMapContains("method", "shared");
+
+        givenMapWith("net.interface.wlan0.config.ip6.status", "netIPv6StatusEnabledWAN");
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+        assertThrows(IllegalArgumentException.class,
+                () -> NMSettingsConverter.buildIpv6Settings(this.networkProperties, "wlan0", this.nmVersion));
     }
 
     @Test
@@ -1418,8 +1458,42 @@ public class NMSettingsConverterTest {
         whenBuildPPPSettingsIsRunWith(this.networkProperties, "ttyACM0");
 
         thenNoExceptionOccurred();
-        thenResultingMapContains("lcp-echo-interval", 30);
-        thenResultingMapContains("lcp-echo-failure", 5);
+        thenResultingMapContains("lcp-echo-interval", new UInt32(30));
+        thenResultingMapContains("lcp-echo-failure", new UInt32(5));
+    }
+
+    @Test
+    public void buildPPPSettingsShouldAllowExplicitlyDisabledEchoRequests() {
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoInterval", 0);
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoFailure", 0);
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+
+        whenBuildPPPSettingsIsRunWith(this.networkProperties, "ttyACM0");
+
+        thenNoExceptionOccurred();
+        thenResultingMapContains("lcp-echo-interval", new UInt32(0));
+        thenResultingMapContains("lcp-echo-failure", new UInt32(0));
+    }
+
+    @Test
+    public void buildPPPSettingsShouldRejectFailureWithoutAnEchoInterval() {
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoFailure", 5);
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+
+        whenBuildPPPSettingsIsRunWith(this.networkProperties, "ttyACM0");
+
+        thenExceptionOccurred(IllegalArgumentException.class);
+    }
+
+    @Test
+    public void buildPPPSettingsShouldRejectNegativeEchoValues() {
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoInterval", 30);
+        givenMapWith("net.interface.ttyACM0.config.lpcEchoFailure", -1);
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+
+        whenBuildPPPSettingsIsRunWith(this.networkProperties, "ttyACM0");
+
+        thenExceptionOccurred(IllegalArgumentException.class);
     }
 
     @Test

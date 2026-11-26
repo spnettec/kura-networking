@@ -9,4 +9,13 @@ public interface LocalAgentService {
 
     /** Reuse a mutation ID only for identical method/content; query its outcome with a separate ID. */
     JsonElement request(String requestId, String method, JsonObject parameters) throws LocalAgentException;
+
+    /** Identity of the actual current registered connection; null on older providers. @since 1.2 */
+    default String connectionIdentity(){return null;}
+
+    /** Bounded request on that same connection, never following a replacement. @since 1.2 */
+    default JsonElement requestOnConnection(String connectionIdentity,String requestId,String method,JsonObject parameters,
+            java.time.Duration budget) throws LocalAgentException {
+        throw new LocalAgentException("UNSUPPORTED",requestId);
+    }
 }

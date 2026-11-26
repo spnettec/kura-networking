@@ -14,6 +14,7 @@ package org.eclipse.kura.linux.net.iptables;
 
 import java.io.File;
 import java.net.UnknownHostException;
+import java.nio.file.Path;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
@@ -34,7 +35,7 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
 
     private static final Logger logger = LoggerFactory.getLogger(LinuxFirewall.class);
 
-    private static LinuxFirewall linuxFirewall;
+    private static volatile LinuxFirewall linuxFirewall;
     private static final String IP_FORWARD_FILE_NAME = "/proc/sys/net/ipv4/ip_forward";
 
     // The LinuxFirewall is a singleton, since at the creation of the object
@@ -51,15 +52,31 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
         return linuxFirewall;
     }
 
+    /** Observe the already initialized singleton;never call getInstance from this read. */
+    public static org.eclipse.kura.net.transaction.NetworkWriterStateService.LegacyFirewallFamily observeExistingModel() {
+        var selected=linuxFirewall;
+        if(selected==null)throw new UnsupportedOperationException("UNSUPPORTED: original legacy ipv4 model is absent");
+        var result=selected.observeModel("ipv4");
+        if(selected!=linuxFirewall)throw new IllegalStateException("CONFLICT: original legacy model instance changed");
+        return result;
+    }
+
     private LinuxFirewall(CommandExecutorService executorService) {
         this.executorService = executorService;
-        this.iptables = new IptablesConfig(this.executorService);
+        if (FirewallOwnership.isAgentOwned()) {
+            this.iptables = new IptablesConfig(this.executorService);
+            logger.info("Agent owns the firewall; legacy first-boot rules and restore are disabled");
+            return;
+        }
+        Path rulesFile = InstalledFirewallRules.select(IptablesConfigConstants.FIREWALL_CONFIG_FILE_NAME);
+        this.iptables = new IptablesConfig(this.executorService, rulesFile);
         try {
-            File cfgFile = new File(this.iptables.getFirewallConfigFileName());
+            recoverManagedPublication();
+            File cfgFile = rulesFile.toFile();
             if (!cfgFile.exists()) {
-                IptablesConfig minimalConfig = new IptablesConfig(executorService);
+                IptablesConfig minimalConfig = new IptablesConfig(executorService, rulesFile);
                 seedSafetyRules(minimalConfig);
-                minimalConfig.applyRules();
+                minimalConfig.applyInitialRules();
             }
             initialize();
         } catch (KuraException e) {
@@ -67,7 +84,7 @@ public class LinuxFirewall extends AbstractLinuxFirewall {
         }
     }
 
-    // First boot has no /etc/sysconfig/iptables, so applyRules() runs against
+    // First boot has no persisted IPv4 rules, so applyRules() runs against
     // an empty config: INPUT DROP + empty input-kura → SSH + Web are dead until
     // FirewallConfigurationService.activate() pushes the snapshot's open ports.
     // If snapshot loading is broken (corrupt file, missing entry, encrypt

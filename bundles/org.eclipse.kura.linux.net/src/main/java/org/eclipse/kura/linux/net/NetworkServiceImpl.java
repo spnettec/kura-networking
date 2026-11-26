@@ -54,6 +54,7 @@ import org.eclipse.kura.linux.net.util.IScanTool;
 import org.eclipse.kura.linux.net.util.LinuxIfconfig;
 import org.eclipse.kura.linux.net.util.LinuxNetworkUtil;
 import org.eclipse.kura.linux.net.util.ScanTool;
+import org.eclipse.kura.linux.net.util.WifiScanRequest;
 import org.eclipse.kura.net.IPAddress;
 import org.eclipse.kura.net.NetInterface;
 import org.eclipse.kura.net.NetInterfaceAddress;
@@ -119,6 +120,7 @@ public class NetworkServiceImpl implements NetworkService, EventHandler {
 
     private EventAdmin eventAdmin;
     private UsbService usbService;
+    private volatile WifiScanRequest wifiScanRequest;
     private CommandExecutorService executorService;
 
     private LinuxNetworkUtil linuxNetworkUtil;
@@ -145,6 +147,16 @@ public class NetworkServiceImpl implements NetworkService, EventHandler {
     public void unsetUsbService(UsbService usbService) {
         if (usbService.equals(this.usbService)) {
             this.usbService = null;
+        }
+    }
+
+    protected void setWifiScanRequest(WifiScanRequest service) {
+        this.wifiScanRequest = service;
+    }
+
+    protected void unsetWifiScanRequest(WifiScanRequest service) {
+        if (service == this.wifiScanRequest) {
+            this.wifiScanRequest = null;
         }
     }
 
@@ -397,12 +409,19 @@ public class NetworkServiceImpl implements NetworkService, EventHandler {
 
     @Override
     public List<WifiAccessPoint> getWifiAccessPoints(String wifiInterfaceName) throws KuraException {
-        List<WifiAccessPoint> wifAccessPoints = null;
-        IScanTool scanTool = ScanTool.get(wifiInterfaceName, this.executorService);
-        if (scanTool != null) {
-            wifAccessPoints = scanTool.scan();
+        WifiScanRequest request = this.wifiScanRequest;
+        if (request == null) {
+            throw new KuraIOException("Wi-Fi scan provider unavailable");
         }
-        return wifAccessPoints;
+        if (!request.refresh(wifiInterfaceName)) {
+            return List.of();
+        }
+        // NM requests the scan. Read the driver's cache for legacy per-BSSID bitrates and capabilities.
+        IScanTool reader = ScanTool.getCachedReader(wifiInterfaceName, this.executorService);
+        if (reader == null) {
+            throw new KuraIOException("No Wi-Fi scan cache reader for " + wifiInterfaceName);
+        }
+        return reader.scan();
     }
 
     @Override

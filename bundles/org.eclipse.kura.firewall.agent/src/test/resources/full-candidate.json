@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 3,
+  "ipv4": {
+    "inputPolicy": "drop",
+    "forwardPolicy": "drop",
+    "allowIcmp": true
+  },
+  "ipv6": {
+    "inputPolicy": "drop",
+    "forwardPolicy": "drop",
+    "allowIcmp": false
+  },
+  "input": [
+    {
+      "family": "ipv4",
+      "protocol": "tcp",
+      "ports": {
+        "first": 18080,
+        "last": 18082
+      },
+      "source": "192.0.2.2/32",
+      "inputInterface": "wan+",
+      "sourceMac": "02:00:00:00:00:02",
+      "sourcePorts": {
+        "first": 20000,
+        "last": 20002
+      }
+    },
+    {
+      "family": "ipv6",
+      "protocol": "udp",
+      "ports": {
+        "first": 18085,
+        "last": 18085
+      },
+      "source": "2001:db8:1:0:0:0:0:2/128",
+      "excludedInterface": "ban+",
+      "sourceMac": "02:00:00:00:00:02",
+      "sourcePorts": {
+        "first": 20008,
+        "last": 20009
+      }
+    }
+  ],
+  "portForward": [
+    {
+      "family": "ipv4",
+      "protocol": "udp",
+      "inputInterface": "wan0",
+      "outputInterface": "lan0",
+      "address": "198.51.100.2",
+      "inPort": 18086,
+      "outPort": 18087,
+      "masquerade": false,
+      "source": "192.0.2.2/32",
+      "sourceMac": "02:00:00:00:00:02",
+      "sourcePorts": {
+        "first": 20003,
+        "last": 20004
+      }
+    },
+    {
+      "family": "ipv6",
+      "protocol": "tcp",
+      "inputInterface": "wan0",
+      "outputInterface": "lan0",
+      "address": "2001:db8:2:0:0:0:0:2",
+      "inPort": 18088,
+      "outPort": 18089,
+      "masquerade": true,
+      "source": "2001:db8:1:0:0:0:0:2/128",
+      "sourceMac": "02:00:00:00:00:02",
+      "sourcePorts": {
+        "first": 20005,
+        "last": 20006
+      }
+    }
+  ],
+  "nat": [
+    {
+      "family": "ipv4",
+      "inputInterface": "wan0",
+      "outputInterface": "lan0",
+      "masquerade": true,
+      "automatic": false,
+      "protocol": "tcp",
+      "source": "192.0.2.2/32",
+      "destination": "198.51.100.2/32",
+      "ruleType": "IP_FORWARDING"
+    },
+    {
+      "family": "ipv4",
+      "inputInterface": "unused0",
+      "outputInterface": "unused1",
+      "masquerade": true,
+      "automatic": false,
+      "source": "192.0.2.2/32"
+    },
+    {
+      "family": "ipv4",
+      "inputInterface": "wan0",
+      "outputInterface": "lan0",
+      "masquerade": false,
+      "automatic": false,
+      "protocol": 47,
+      "ruleType": "GENERIC"
+    },
+    {
+      "family": "ipv6",
+      "inputInterface": "lan0",
+      "outputInterface": "wan0",
+      "masquerade": true,
+      "automatic": true
+    }
+  ]
+}

@@ -16,7 +16,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.net.UnknownHostException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -555,6 +557,11 @@ public class LinuxFirewallTest extends FirewallTestUtils {
     }
 
     private LinuxFirewall newFirewall() {
+        try {
+            Files.writeString(directory.resolve("ip_forward"), "0\n");
+        } catch (IOException e) {
+            throw new AssertionError("Cannot provision the isolated forwarding sysctl", e);
+        }
         // The constructor normally reads /etc and applies first-boot kernel rules.
         // Isolate that boundary, then use a real IptablesConfig for each mutation.
         LinuxFirewall firewall;

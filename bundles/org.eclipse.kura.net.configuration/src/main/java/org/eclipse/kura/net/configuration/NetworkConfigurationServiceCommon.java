@@ -334,6 +334,9 @@ public class NetworkConfigurationServiceCommon {
         tocd.addAD(builder(String.format(PREFIX + "%s.config.ip6.dnsServers", ifaceName),
                 NetworkConfigurationPropertyNames.CONFIG_IPV6_DNS_SERVERS, Tscalar.STRING).withCardinality(10000)
                         .build());
+        tocd.addAD(builder(String.format(PREFIX + "%s.config.ip6.dnsProxy.enabled", ifaceName),
+                NetworkConfigurationPropertyNames.CONFIG_IPV6_DNS_PROXY, Tscalar.BOOLEAN)
+                        .withDefault("false").build());
     }
 
     private static void getDhcpServerDefinition(Tocd tocd, String ifaceName) {
@@ -440,7 +443,7 @@ public class NetworkConfigurationServiceCommon {
                 NetworkConfigurationPropertyNames.CONFIG_IPV6_GATEWAY, Tscalar.STRING).build());
         tocd.addAD(builder(String.format(PREFIX + "%s.config.ip6.mtu", ifaceName),
                 NetworkConfigurationPropertyNames.CONFIG_IPV6_MTU, Tscalar.INTEGER).build());
-        addIp4StatusDefinition(tocd, ifaceName);
+        addIp6StatusDefinition(tocd, ifaceName);
 
     }
 

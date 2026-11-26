@@ -14,8 +14,10 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.net.UnknownHostException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -30,7 +32,9 @@ class FirewallBlockAllPortsTest {
 
     @Test
     void blockingPortsAlsoRemovesManualNatRules() throws Exception {
+        Files.writeString(directory.resolve("ip_forward"), "0\n");
         IptablesConfig config = mock(IptablesConfig.class);
+        when(config.prepareKuraChains()).thenReturn(mock(PreparedFirewallRules.class));
         AbstractLinuxFirewall firewall = new AbstractLinuxFirewall() {
             @Override protected IPAddress getDefaultAddress() throws UnknownHostException {
                 return IPAddress.parseHostAddress("0.0.0.0");

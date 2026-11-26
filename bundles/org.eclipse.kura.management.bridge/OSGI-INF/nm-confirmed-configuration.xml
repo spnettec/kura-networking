@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<scr:component xmlns:scr="http://www.osgi.org/xmlns/scr/v1.4.0" name="org.eclipse.kura.management.nm.confirmed" immediate="true" activate="activate" deactivate="deactivate">
+  <implementation class="org.eclipse.kura.management.bridge.NmConfirmedConfiguration"/>
+  <!-- Registers the fixed external handler only when reserved at startup. -->
+  <reference name="LocalAgentService" interface="org.eclipse.kura.management.bridge.LocalAgentService" cardinality="0..1" policy="dynamic" bind="setLocalAgentService" unbind="unsetLocalAgentService"/>
+  <reference name="CryptoService" interface="org.eclipse.kura.crypto.CryptoService" cardinality="0..1" policy="dynamic" bind="setCryptoService" unbind="unsetCryptoService"/>
+  <reference name="NetworkConfigurationMetadataService" interface="org.eclipse.kura.net.transaction.NetworkConfigurationMetadataService" cardinality="0..1" policy="dynamic" bind="setNetworkConfigurationMetadataService" unbind="unsetNetworkConfigurationMetadataService"/>
+</scr:component>

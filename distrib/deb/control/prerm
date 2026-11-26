@@ -12,17 +12,28 @@
 #  Eurotech
 #
 
-if pgrep -x "java" > /dev/null; then
-    /bin/systemctl stop kura> /dev/null 2>&1
-fi
-if [ -d /tmp/.kura/ ]; then
-    rm -fr /tmp/.kura/ > /dev/null 2>&1
-fi
-echo ""
-echo "Uninstalling Kura networking..."
-export TIMESTAMP=`date +%Y%m%d%H%M`
-export LOG_FILE=kura_network_install_${TIMESTAMP}.log
-export LOG=/var/log/${LOG_FILE}
+set -eo pipefail
 
-bash /opt/eclipse/kura/.data/kura_network_uninstall.sh remove /opt/eclipse kura 2>&1 | tee -a "$LOG" | systemd-cat -t Kura
+case "$1" in
+    upgrade|failed-upgrade|deconfigure) exit 0 ;;
+    remove) ;;
+    *) exit 0 ;;
+esac
 
+# Register the removal route before dpkg can unlink a tracked live NM policy.
+bash "${0%.prerm}.postrm" --protect-nm-policy
+
+# Do not delete /tmp/.kura or infer the Kura owner from unrelated Java PIDs.
+state=$(systemctl show kura.service -p LoadState --value) || { [ "${state}" = not-found ] || exit 1; }
+[ -n "${state}" ] || exit 1
+if [ "${state}" != not-found ]; then
+    systemctl stop kura.service
+fi
+if [ -f /usr/lib/systemd/system/kura-dhcp.service ]; then
+    systemctl stop kura-dhcp.service
+fi
+LOG=/var/log/kura_network_remove_$(date +%Y%m%d%H%M).log
+if ! bash /opt/eclipse/kura/libexec/addons/networking/kura_network_uninstall.sh remove /opt/eclipse kura 2>&1 | tee -a "$LOG" | systemd-cat -t Kura; then
+    echo "Kura networking uninstallation failed."
+    exit 1
+fi

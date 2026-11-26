@@ -13,13 +13,10 @@
 package org.eclipse.kura.nm;
 
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 
-import org.eclipse.kura.nm.enums.MMModemLocationSource;
 import org.eclipse.kura.nm.enums.MMModemState;
 import org.eclipse.kura.nm.status.SimProperties;
 import org.freedesktop.dbus.DBusPath;
@@ -40,85 +37,12 @@ public class ModemManagerDbusWrapper {
     private static final String MM_BUS_NAME = "org.freedesktop.ModemManager1";
     private static final String MM_MODEM_NAME = "org.freedesktop.ModemManager1.Modem";
     private static final String MM_SIM_NAME = "org.freedesktop.ModemManager1.Sim";
-    private static final String MM_LOCATION_BUS_NAME = "org.freedesktop.ModemManager1.Modem.Location";
     private static final String MM_MODEM_PROPERTY_STATE = "State";
 
     private final DBusConnection dbusConnection;
 
     public ModemManagerDbusWrapper(DBusConnection dbusConnection) {
         this.dbusConnection = dbusConnection;
-    }
-
-    protected void setGPS(Optional<String> modemDevicePath, Optional<Boolean> enableGPS, Optional<String> gpsModeString)
-            throws DBusException {
-        if (!modemDevicePath.isPresent()) {
-            logger.warn("Cannot retrieve MM.Modem from NM.Modem. Skipping GPS configuration.");
-            return;
-        }
-
-        enableModem(modemDevicePath.get());
-
-        boolean isGPSSourceEnabled = enableGPS.isPresent() && enableGPS.get();
-        KuraModemGPSMode desiredGPSMode = gpsModeString.isPresent() ? KuraModemGPSMode.fromString(gpsModeString.get())
-                : KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED;
-
-        Location modemLocation = this.dbusConnection.getRemoteObject(MM_BUS_NAME, modemDevicePath.get(),
-                Location.class);
-        Properties modemLocationProperties = this.dbusConnection.getRemoteObject(MM_BUS_NAME,
-                modemLocation.getObjectPath(), Properties.class);
-
-        Set<MMModemLocationSource> availableLocationSources = EnumSet
-                .of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE);
-        Set<MMModemLocationSource> currentLocationSources = EnumSet
-                .of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE);
-        Set<MMModemLocationSource> desiredLocationSources = EnumSet
-                .of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE);
-
-        try {
-            availableLocationSources = MMModemLocationSource.toMMModemLocationSourceFromBitMask(
-                    modemLocationProperties.Get(MM_LOCATION_BUS_NAME, "Capabilities"));
-            currentLocationSources = MMModemLocationSource
-                    .toMMModemLocationSourceFromBitMask(modemLocationProperties.Get(MM_LOCATION_BUS_NAME, "Enabled"));
-        } catch (DBusExecutionException e) {
-            logger.warn("Cannot retrive Modem.Location capabilities for {}. Caused by: ",
-                    modemLocationProperties.getObjectPath(), e);
-            return;
-        }
-
-        if (isGPSSourceEnabled) {
-            desiredLocationSources = KuraModemGPSMode.toMMModemLocationSources(desiredGPSMode);
-
-            if (!availableLocationSources.containsAll(desiredLocationSources)) {
-                logger.warn("Cannot setup Modem.Location, {} not supported for {}", desiredLocationSources,
-                        modemLocationProperties.getObjectPath());
-                return;
-            }
-        }
-
-        logger.debug("Modem location setup {} for modem {}", currentLocationSources, modemDevicePath.get());
-
-        if (!currentLocationSources.equals(desiredLocationSources)) {
-            if (!EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE).equals(desiredLocationSources)) {
-                modemLocation.Setup(MMModemLocationSource.toBitMaskFromMMModemLocationSource(
-                        EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE)), false);
-            }
-            modemLocation.Setup(MMModemLocationSource.toBitMaskFromMMModemLocationSource(desiredLocationSources),
-                    false);
-        }
-    }
-
-    protected void enableModem(String modemDevicePath) throws DBusException {
-        Modem modem = this.dbusConnection.getRemoteObject(MM_BUS_NAME, modemDevicePath, Modem.class);
-        Properties modemProperties = this.dbusConnection.getRemoteObject(MM_BUS_NAME, modemDevicePath,
-                Properties.class);
-
-        MMModemState currentModemState = MMModemState
-                .toMMModemState(modemProperties.Get(MM_MODEM_NAME, MM_MODEM_PROPERTY_STATE));
-
-        if (currentModemState.getValue() < MMModemState.MM_MODEM_STATE_ENABLED.getValue()) {
-            logger.info("Modem {} not enabled. Enabling modem...", modemDevicePath);
-            modem.Enable(true);
-        }
     }
 
     public Modem getModem(String modemPath) throws DBusException {

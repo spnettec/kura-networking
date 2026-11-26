@@ -55,14 +55,19 @@ public class WifiOptions {
         if (options != null) {
             return options;
         }
-        options = new HashSet<>();
+        options = probeSupportedOptions(ifaceName);
+        wifiOpt.put(ifaceName, options);
+        return options;
+    }
+
+    public Collection<String> probeSupportedOptions(String ifaceName) {
+        Collection<String> options = new HashSet<>();
         if (isNL80211DriverSupported(ifaceName)) {
             options.add(WIFI_MANAGED_DRIVER_NL80211);
         }
         if (isWextDriverSupported(ifaceName)) {
             options.add(WIFI_MANAGED_DRIVER_WEXT);
         }
-        wifiOpt.put(ifaceName, options);
         return options;
     }
 

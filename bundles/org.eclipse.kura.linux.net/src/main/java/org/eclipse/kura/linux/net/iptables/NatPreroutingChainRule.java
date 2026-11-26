@@ -187,8 +187,8 @@ public class NatPreroutingChainRule {
             chain = "prerouting-kura";
         }
         StringBuilder sb = new StringBuilder("-A " + chain);
-        if (this.permittedNetwork != null && !this.permittedNetwork.equals("0.0.0.0")
-                && !this.permittedNetwork.equals("::") && !this.permittedNetwork.equals("0:0:0:0:0:0:0:0:0")) {
+        if (this.permittedNetwork != null && (this.permittedNetworkMask != 0 || (!this.permittedNetwork.equals("0.0.0.0")
+                && !this.permittedNetwork.equals("::") && !this.permittedNetwork.equals("0:0:0:0:0:0:0:0:0")))) {
             sb.append(" -s ").append(this.permittedNetwork).append('/').append(this.permittedNetworkMask);
         }
         sb.append(" -i ").append(this.inputInterface).append(" -p ").append(this.protocol);
@@ -212,8 +212,11 @@ public class NatPreroutingChainRule {
 
             if (inetAddress instanceof Inet4Address && inetAddress.getHostAddress().equals(ipAddress)) {
                 ipAddressString = ipAddress;
-            } else if (inetAddress instanceof Inet6Address && inetAddress.getHostAddress().equals(ipAddress)) {
-                ipAddressString = "[" + ipAddress + "]";
+            } else if (inetAddress instanceof Inet6Address && ipAddress.indexOf(':') >= 0) {
+                // getHostAddress expands compressed IPv6 literals. Preserve the
+                // valid caller spelling and bracket the DNAT host exactly once.
+                ipAddressString = ipAddress.startsWith("[") && ipAddress.endsWith("]")
+                        ? ipAddress : "[" + ipAddress + "]";
             }
         } catch (UnknownHostException e) {
             logger.debug("Failed to validate IP address ", e);

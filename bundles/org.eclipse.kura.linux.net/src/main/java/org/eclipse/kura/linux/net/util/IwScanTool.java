@@ -18,6 +18,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.StringTokenizer;
@@ -103,7 +104,7 @@ public class IwScanTool extends ScanTool implements IScanTool {
 
             logger.info("scan() :: the 'iw scan' command executed successfully, parsing output ...");
             try {
-                wifiAccessPoints = parse();
+                wifiAccessPoints = parse(this.scanOutput);
             } catch (Exception e) {
                 throw new KuraException(KuraErrorCode.PROCESS_EXECUTION_ERROR, e, "error parsing scan results");
             }
@@ -132,10 +133,15 @@ public class IwScanTool extends ScanTool implements IScanTool {
         }
     }
 
-    private List<WifiAccessPoint> parse() throws KuraException {
+    List<WifiAccessPoint> readCached() throws KuraException {
+        String[] args = { "iw", "dev", this.ifaceName, "scan", "dump" };
+        return parse(ScanTool.readOutput(args, this.timeout, this.executorService));
+    }
+
+    private List<WifiAccessPoint> parse(InputStream output) throws KuraException {
         List<IWAPParser> apInfos = new ArrayList<>();
         IWAPParser currentAP = null;
-        try (InputStreamReader isr = new InputStreamReader(this.scanOutput);
+        try (InputStreamReader isr = new InputStreamReader(output, StandardCharsets.UTF_8);
                 BufferedReader br = new BufferedReader(isr)) {
             String line = null;
             while ((line = br.readLine()) != null) {
@@ -185,17 +191,9 @@ public class IwScanTool extends ScanTool implements IScanTool {
     }
 
     private IWAPParser parseAP(String line) {
-        IWAPParser currentAP = null;
-        // new AP - parse out the MAC
-        StringTokenizer st = new StringTokenizer(line, " ");
-        st.nextToken(); // eat BSS
-        String macAddressString = st.nextToken().substring(0, 16);
-
-        if (macAddressString != null) {
-            // Set this AP parser as the current one
-            currentAP = new IWAPParser(macAddressString);
-        }
-        return currentAP;
+        StringTokenizer tokens = new StringTokenizer(line, " (");
+        tokens.nextToken(); // BSS
+        return new IWAPParser(tokens.nextToken());
     }
 
     private String[] formIwScanCommand(String interfaceName) {

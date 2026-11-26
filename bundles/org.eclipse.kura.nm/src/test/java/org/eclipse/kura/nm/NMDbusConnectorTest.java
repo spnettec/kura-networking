@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SMART_NULLS;
@@ -33,8 +34,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import fi.w1.Wpa_supplicant1;
-import fi.w1.wpa_supplicant1.Interface;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -134,7 +133,6 @@ public class NMDbusConnectorTest {
 
     private static final String MM_MODEM_BUS_NAME = "org.freedesktop.ModemManager1.Modem";
     private final DBusConnection dbusConnection = mock(DBusConnection.class);
-    private final Wpa_supplicant1 mockedWpaSupplicant = mock(Wpa_supplicant1.class);
     private final NetworkManager mockedNetworkManager = mock(NetworkManager.class);
     private final ModemManager1 mockedModemManager = mock(ModemManager1.class);
     private final Settings mockedNetworkManagerSettings = mock(Settings.class);
@@ -150,7 +148,7 @@ public class NMDbusConnectorTest {
 
     private NetworkInterfaceStatus netInterface;
 
-    private Map<String, Interface> mockedInterfaces = new HashMap<>();
+    private final Map<String, Wireless> mockedWireless = new HashMap<>();
     private Map<String, Connection> mockedConnections = new HashMap<>();
     private List<DBusPath> mockedConnectionDbusPathList = new ArrayList<>();
 
@@ -160,6 +158,7 @@ public class NMDbusConnectorTest {
     private List<String> internalStringList;
     private final Map<String, Object> netConfig = new HashMap<>();
     private Location mockModemLocation;
+    private final ModemResetClient modemControl = mock(ModemResetClient.class);
 
     private static String basicNmVersion = "1.40";
 
@@ -817,7 +816,7 @@ public class NMDbusConnectorTest {
 
         thenNoExceptionIsThrown();
         thenDisconnectIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
+        thenLocationPolicyRequested(false, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -842,9 +841,7 @@ public class NMDbusConnectorTest {
 
         thenNoExceptionIsThrown();
         thenDisconnectIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
-        thenLocationSetupWasCalledOnceWith(
-                EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_UNMANAGED), false);
+        thenLocationPolicyRequested(true, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -876,7 +873,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
+        thenLocationPolicyRequested(false, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -908,9 +905,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
-        thenLocationSetupWasCalledOnceWith(
-                EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_UNMANAGED), false);
+        thenLocationPolicyRequested(true, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -943,9 +938,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
-        thenLocationSetupWasCalledOnceWith(
-                EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_UNMANAGED), false);
+        thenLocationPolicyRequested(true, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     @Test
@@ -978,12 +971,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
-        thenLocationSetupWasCalledOnceWith(
-                EnumSet.of(
-                        MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_RAW,
-                        MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_NMEA),
-                false);
+        thenLocationPolicyRequested(true, KuraModemGPSMode.KURA_MODEM_GPS_MODE_MANAGED_GPS);
     }
 
     @Test
@@ -1014,7 +1002,46 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
+        thenLocationPolicyRequested(false, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
+    }
+
+    @Test
+    void modemNatObservationRequiresAnActivatedDataInterfaceWithIpv4() throws Exception {
+        givenBasicMockedDbusConnector();
+        givenMockedDevice("1-5", "ttyACM17", NMDeviceType.NM_DEVICE_TYPE_MODEM,
+                NMDeviceState.NM_DEVICE_STATE_ACTIVATED, true, false, false);
+        givenMockedDeviceList();
+        when(this.dbusConnection.getDBusOwnerName("org.freedesktop.ModemManager1")).thenReturn(":1.5");
+
+        Properties device = mock(Properties.class);
+        doReturn(device).when(this.dbusConnection).getRemoteObject(":1.4", "/mock/device/ttyACM17", Properties.class);
+        var ipv4 = new DBusPath("/org/freedesktop/NetworkManager/IP4Config/18");
+        Properties ipConfiguration = mock(Properties.class);
+        doReturn(ipConfiguration).when(this.dbusConnection).getRemoteObject(":1.4", ipv4.getPath(), Properties.class);
+        when(ipConfiguration.Get("org.freedesktop.NetworkManager.IP4Config", "AddressData"))
+                .thenReturn(List.of(Map.of("address", new Variant<>("192.0.2.15"))));
+        Map<String, Variant<?>> snapshot = new HashMap<>(Map.of(
+                "DeviceType", new Variant<>(new UInt32(8)),
+                "State", new Variant<>(new UInt32(30)),
+                "Ip4Config", new Variant<>(ipv4),
+                "ActiveConnection", new Variant<>(new DBusPath("/org/freedesktop/NetworkManager/ActiveConnection/5")),
+                "IpInterface", new Variant<>("ppp47"),
+                "Udi", new Variant<>("/org/freedesktop/ModemManager1/Modem/3")));
+        when(device.GetAll("org.freedesktop.NetworkManager.Device")).thenAnswer(invocation -> new HashMap<>(snapshot));
+
+        assertEquals(Map.of(), this.instanceNMDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-5")));
+        snapshot.put("State", new Variant<>(new UInt32(100)));
+        assertEquals(Map.of("1-5", "ppp47"),
+                this.instanceNMDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-5")));
+        snapshot.put("Ip4Config", new Variant<>(new DBusPath("/")));
+        assertEquals(Map.of(), this.instanceNMDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-5")));
+
+        snapshot.put("Ip4Config", new Variant<>(ipv4));
+        Map<String, Variant<?>> renamed = new HashMap<>(snapshot);
+        renamed.put("IpInterface", new Variant<>("ppp49"));
+        when(device.GetAll("org.freedesktop.NetworkManager.Device")).thenReturn(snapshot, renamed);
+        org.junit.jupiter.api.Assertions.assertThrows(DBusException.class,
+                () -> this.instanceNMDbusConnector.getActiveIpv4ModemInterfaces(Set.of("1-5")));
     }
 
     @Test
@@ -1642,7 +1669,7 @@ public class NMDbusConnectorTest {
         thenConnectionUpdateIsCalledFor("ttyACM17");
         thenReapplyIsNotCalledFor("ttyACM17");
         thenActivateConnectionIsCalledFor("ttyACM17");
-        thenLocationSetupWasCalledOnceWith(EnumSet.of(MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_NONE), false);
+        thenLocationPolicyRequested(false, KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
     }
 
     private void givenConfiguredEthernetForFailure() throws Exception {
@@ -1720,8 +1747,7 @@ public class NMDbusConnectorTest {
                         eq("org.freedesktop.ModemManager1"), eq("/org/freedesktop/ModemManager1"), any()))
                 .thenReturn(this.mockedModemManager);
 
-        when(this.dbusConnection.getRemoteObject(eq("fi.w1.wpa_supplicant1"), eq("/fi/w1/wpa_supplicant1"), any()))
-                .thenReturn(this.mockedWpaSupplicant);
+        when(this.dbusConnection.getDBusOwnerName(NetworkManagerWirelessScan.SERVICE)).thenReturn(":1.4");
 
         Properties nmProperties = mock(Properties.class);
         when(nmProperties.Get("org.freedesktop.NetworkManager", "Version")).thenReturn(basicNmVersion);
@@ -1753,13 +1779,7 @@ public class NMDbusConnectorTest {
             emitState(path, NMDeviceState.NM_DEVICE_STATE_ACTIVATED);
             return new DBusPath("/mock/active");
         });
-        try {
-            var constructor = NMDbusConnector.class.getDeclaredConstructor(DBusConnection.class);
-            constructor.setAccessible(true);
-            this.instanceNMDbusConnector = constructor.newInstance(this.dbusConnection);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
+        this.instanceNMDbusConnector = new NMDbusConnector(this.dbusConnection, this.modemControl);
     }
 
     private void givenNMActivationFailed() {
@@ -1835,21 +1855,6 @@ public class NMDbusConnectorTest {
 
         if (type == NMDeviceType.NM_DEVICE_TYPE_WIFI) {
             simulateIwCommandOutputs(interfaceId, mockedProperties1);
-            Interface mockedInterface = mock(Interface.class);
-
-            this.mockedInterfaces.put(interfaceId, mockedInterface);
-            doAnswer(invocation -> {
-                emit(new Interface.ScanDone("/mock/device/" + interfaceId, true));
-                return null;
-            }).when(mockedInterface).Scan(any());
-
-            DBusPath mockedInterfaceDbusPath = new DBusPath("/mock/device/" + interfaceId);
-
-            when(this.mockedWpaSupplicant.GetInterface(interfaceId)).thenReturn(mockedInterfaceDbusPath);
-
-            doReturn(mockedInterface)
-                    .when(this.dbusConnection)
-                    .getRemoteObject("fi.w1.wpa_supplicant1", mockedInterfaceDbusPath.getPath(), Interface.class);
         }
 
         if (type == NMDeviceType.NM_DEVICE_TYPE_ETHERNET) {
@@ -2486,14 +2491,13 @@ public class NMDbusConnectorTest {
         verify(this.mockedConnections.get(path), times(0)).Delete();
     }
 
-    private void thenLocationSetupWasCalledOnceWith(
-            EnumSet<MMModemLocationSource> expectedLocationSources, boolean expectedFlag) {
-        verify(this.mockModemLocation, times(1))
-                .Setup(MMModemLocationSource.toBitMaskFromMMModemLocationSource(expectedLocationSources), expectedFlag);
+    private void thenLocationPolicyRequested(boolean enabled, KuraModemGPSMode mode) throws DBusException {
+        verify(this.modemControl).configureLocation("/mock/device/ttyACM17", "1-5", enabled, mode);
+        verify(this.mockModemLocation, never()).Setup(any(), anyBoolean());
     }
 
     private void thenScanIsTriggered(String interfaceId) {
-        verify(this.mockedInterfaces.get(interfaceId), times(1)).Scan(any());
+        verify(this.mockedWireless.get(interfaceId), times(1)).RequestScan(Map.of());
     }
 
     private void thenModemStatusHasCorrectValues(boolean hasBearers, boolean hasSims) {
@@ -2575,7 +2579,14 @@ public class NMDbusConnectorTest {
     private void simulateIwCommandOutputs(String interfaceName, Properties preMockedProperties)
             throws IOException, DBusException {
         Wireless wirelessDevice = mock(Wireless.class);
-        when(wirelessDevice.getObjectPath()).thenReturn("/mock/device/" + interfaceName);
+        String devicePath = "/mock/device/" + interfaceName;
+        when(wirelessDevice.getObjectPath()).thenReturn(devicePath);
+        this.mockedWireless.put(interfaceName, wirelessDevice);
+        doReturn(wirelessDevice).when(this.dbusConnection)
+                .getRemoteObject(":1.4", devicePath, Wireless.class);
+        doReturn(preMockedProperties).when(this.dbusConnection)
+                .getRemoteObject(":1.4", devicePath, Properties.class);
+        when(preMockedProperties.Get(NetworkManagerWirelessScan.WIRELESS, "LastScan")).thenReturn(5L, 6L);
 
         ExitStatus exitStatus = mock(ExitStatus.class);
         when(exitStatus.getExitCode()).thenReturn(1);

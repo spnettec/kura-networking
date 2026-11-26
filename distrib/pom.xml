@@ -36,6 +36,11 @@
         </dependency>
         <dependency>
             <groupId>org.eclipse.kura</groupId>
+            <artifactId>org.eclipse.kura.firewall.agent</artifactId>
+            <version>${org.eclipse.kura.firewall.agent.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.kura</groupId>
             <artifactId>org.eclipse.kura.network.threat.manager</artifactId>
             <version>3.0.0-SNAPSHOT</version>
         </dependency>
@@ -80,6 +85,7 @@
         <addon.4.installation.dir>/opt/eclipse/kura/siblings/networking/4</addon.4.installation.dir>
         <org.eclipse.kura.linux.net.name>org.eclipse.kura.linux.net</org.eclipse.kura.linux.net.name>
         <org.eclipse.kura.net.admin.firewall.name>org.eclipse.kura.net.admin.firewall</org.eclipse.kura.net.admin.firewall.name>
+        <org.eclipse.kura.firewall.agent.version>1.0.0-SNAPSHOT</org.eclipse.kura.firewall.agent.version>
         <org.eclipse.kura.nm.name>org.eclipse.kura.nm</org.eclipse.kura.nm.name>
         <org.eclipse.kura.nm.version>2.0.0-SNAPSHOT</org.eclipse.kura.nm.version>
         <org.eclipse.kura.rest.network.configuration.provider.name>org.eclipse.kura.rest.network.configuration.provider</org.eclipse.kura.rest.network.configuration.provider.name>
@@ -180,28 +186,71 @@
                     </execution>
                 </executions>
             </plugin>
-            <!-- Responsible for retrieving the short git commit (defaults to length 7) -->
+            <!-- Read the HEAD belonging to this checkout, including linked worktrees. -->
             <plugin>
-                <groupId>io.github.git-commit-id</groupId>
-                <artifactId>git-commit-id-maven-plugin</artifactId>
-                <version>9.0.1</version>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
                 <executions>
                     <execution>
-                        <id>get-the-git-infos</id>
-                        <goals>
-                            <goal>revision</goal>
-                        </goals>
+                        <id>read-package-git-head</id>
                         <phase>initialize</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <exportAntProperties>true</exportAntProperties>
+                            <target>
+                                <exec executable="git" dir="${project.basedir}" newenvironment="true"
+                                      failonerror="true" outputproperty="git.commit.id.abbrev">
+                                    <env key="PATH" value="${env.PATH}"/>
+                                    <arg value="rev-parse"/>
+                                    <arg value="--short=7"/>
+                                    <arg value="--verify"/>
+                                    <arg value="HEAD"/>
+                                </exec>
+                            </target>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>pair-typed-modem-provider</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target>
+                                <copy overwrite="true" todir="${project.build.directory}/paired-control">
+                                    <fileset dir="${project.basedir}/deb/control"/>
+                                </copy>
+                                <exec executable="python3" failonerror="true">
+                                    <arg value="${project.basedir}/../distrib/prepare-modem-provider.py"/>
+                                    <arg value="${project.build.directory}/plugins/${org.eclipse.kura.linux.net.name}-${project.version}.jar"/>
+                                    <arg value="${project.build.directory}/modem-provider.json"/>
+                                    <arg value="${project.build.directory}/paired-control/preinst"/>
+                                    <arg value="--bind-jar"/>
+                                    <arg value="${project.build.directory}/plugins/${org.eclipse.kura.linux.systemd.provider.name}-${project.version}.jar"/>
+                                    <arg value="--bind-proof"/>
+                                    <arg value="${project.build.directory}/bind-provider.json"/>
+                                    <arg value="--bind-config-proof"/>
+                                    <arg value="${project.build.directory}/bind-config-provider.json"/>
+                                    <arg value="--bind-outcome-proof"/>
+                                    <arg value="${project.build.directory}/bind-outcome-provider.json"/>
+                                    <arg value="--dhcp-proof"/>
+                                    <arg value="${project.build.directory}/dhcp-provider.json"/>
+                                    <arg value="--dhcp-nm-jar"/>
+                                    <arg value="${project.build.directory}/plugins/${org.eclipse.kura.nm.name}-${org.eclipse.kura.nm.version}.jar"/>
+                                    <arg value="--dhcp-nm-proof"/>
+                                    <arg value="${project.build.directory}/dhcp-nm-provider.json"/>
+                                    <arg value="--wifi-nm-proof"/>
+                                    <arg value="${project.build.directory}/wifi-nm-provider.json"/>
+                                    <arg value="--modem-reset-proof"/>
+                                    <arg value="${project.build.directory}/modem-reset-provider.json"/>
+                                    <arg value="--modem-location-proof"/>
+                                    <arg value="${project.build.directory}/modem-location-provider.json"/>
+                                    <arg value="--wifi-policy"/>
+                                    <arg value="${project.basedir}/src/main/resources/scripts/kura-networking.rules"/>
+                                </exec>
+                            </target>
+                        </configuration>
                     </execution>
                 </executions>
-                <configuration>
-                    <injectAllReactorProjects>true</injectAllReactorProjects>
-                    <generateGitPropertiesFile>false</generateGitPropertiesFile>
-                    <skipPoms>false</skipPoms>
-                    <includeOnlyProperties>
-                        <includeOnlyProperty>^git.commit.id.abbrev$</includeOnlyProperty>
-                    </includeOnlyProperties>
-                </configuration>
             </plugin>
             <!-- Responsible for copying the dependencies into a known location -->
             <plugin>
@@ -238,9 +287,108 @@
                             <deb>${basedir}/target/deb/${package.name}-${package.version}-${package.revision}_${deb.architecture}.deb</deb>
                             <snapshotExpand>true</snapshotExpand>
                             <snapshotTemplate>${package.snapshot}</snapshotTemplate>
-                            <controlDir>${project.basedir}/deb/control</controlDir>
+                            <controlDir>${project.build.directory}/paired-control</controlDir>
                             <skipPOMs>false</skipPOMs>
                             <dataSet>
+                                <data>
+                                    <src>${project.build.directory}/modem-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${project.build.directory}/bind-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${project.build.directory}/bind-config-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${project.build.directory}/bind-outcome-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${project.build.directory}/dhcp-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${project.build.directory}/dhcp-nm-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${project.build.directory}/wifi-nm-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${project.build.directory}/modem-reset-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${project.build.directory}/modem-location-provider.json</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/kura-networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
                                 <data>
                                     <src>${basedir}/target/plugins/${org.eclipse.kura.linux.net.name}-${project.version}.jar</src>
                                     <dst>${org.eclipse.kura.linux.net.name}-${project.version}.jar</dst>
@@ -248,9 +396,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -260,9 +408,21 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.5s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${basedir}/target/plugins/org.eclipse.kura.firewall.agent-${org.eclipse.kura.firewall.agent.version}.jar</src>
+                                    <dst>org.eclipse.kura.firewall.agent-${org.eclipse.kura.firewall.agent.version}.jar</dst>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>${addon.5s.installation.dir}</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -272,9 +432,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.5s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -284,9 +444,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -296,9 +456,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.5s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -308,9 +468,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -320,9 +480,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -332,9 +492,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -344,24 +504,88 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.4s.installation.dir}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <!-- resources -->
                                 <data>
-                                    <type>files</type>
-                                    <paths>
-                                        <path>${project.basedir}/src/main/resources/scripts/kura_network_install.sh</path>
-                                        <path>${project.basedir}/src/main/resources/scripts/kura_network_uninstall.sh</path>
-                                        <path>${project.basedir}/src/main/resources/scripts/manage_network_permissions.sh</path>
-                                        <path>${project.basedir}/src/main/resources/scripts/install_network_config.sh</path>
-                                        <path>${project.basedir}/src/main/resources/scripts/named/named.ca</path>
-                                        <path>${project.basedir}/src/main/resources/scripts/named/usr.sbin.named</path>
-                                        <path>${project.basedir}/src/main/resources/scripts/named/named.rfc1912.zones</path>
-                                    </paths>
-                                    <dst>/opt/eclipse/kura/.data</dst>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura_network_install.sh</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>755</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura_network_uninstall.sh</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>755</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/install_network_config.sh</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>755</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/named/named.ca</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/named/usr.sbin.named</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/named/named.rfc1912.zones</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/sibling_registry.sh</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>755</filemode>
+                                    </mapper>
                                 </data>
                                 <data>
                                     <type>file</type>
@@ -369,7 +593,7 @@
                                     <dst>customize_iptables.py</dst>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-networking-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -381,7 +605,7 @@
                                     <dst>customize_snapshot_network.py</dst>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-networking-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -393,7 +617,7 @@
                                     <dst>customize-installation.sh</dst>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-networking-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -405,7 +629,7 @@
                                     <dst>network_tools.py</dst>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-networking-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -417,7 +641,7 @@
                                     <dst>comment_interfaces_file.py</dst>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-networking-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -429,7 +653,7 @@
                                     <dst>dnsmasq</dst>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-networking-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -440,25 +664,28 @@
                                     <src>${project.basedir}/src/main/resources/scripts/iptables</src>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-networking-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
-                                    <type>files</type>
-                                    <paths>
-                                        <path>${project.basedir}/src/main/resources/scripts/firewall.service</path>
-                                    </paths>
-                                    <dst>/lib/systemd/system/</dst>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/firewall.service</src>
+                                    <dst>firewall.service</dst>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/lib/systemd/system</prefix>
+                                        <user>root</user><group>root</group><filemode>644</filemode>
+                                    </mapper>
                                 </data>
                                 <data>
                                     <type>directory</type>
                                     <src>${project.basedir}/src/main/resources/scripts/snapshots</src>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-networking-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -470,7 +697,7 @@
                                     <dst>kura-networking.conf</dst>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/kura-networking-install</prefix>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
                                         <user>root</user>
                                         <group>root</group>
                                         <filemode>644</filemode>
@@ -489,11 +716,87 @@
                                     </mapper>
                                 </data>
                                 <data>
-                                    <type>files</type>
-                                    <paths>
-                                        <path>${project.basedir}/src/main/resources/scripts/99-kura-nm.conf</path>
-                                    </paths>
-                                    <dst>/etc/NetworkManager/conf.d/</dst>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura_firewall_boot.py</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/99-kura-nm.conf</src>
+                                    <dst>99-kura-nm.conf</dst>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user><group>root</group><filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura_network_options.sh</src>
+                                    <dst>kura_network_options.sh</dst>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user><group>root</group><filemode>755</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura_network_options.py</src>
+                                    <dst>kura_network_options.py</dst>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user><group>root</group><filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura_firewall_state.py</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura_firewall_maintenance.py</src>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura_network_unit.py</src>
+                                    <dst>kura_network_unit.py</dst>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/networking</prefix>
+                                        <user>root</user><group>root</group><filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura-networking.rules</src>
+                                    <dst>52-kura-networking.rules</dst>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/usr/share/polkit-1/rules.d</prefix>
+                                        <user>root</user><group>root</group><filemode>644</filemode>
+                                    </mapper>
                                 </data>
                             </dataSet>
                         </configuration>

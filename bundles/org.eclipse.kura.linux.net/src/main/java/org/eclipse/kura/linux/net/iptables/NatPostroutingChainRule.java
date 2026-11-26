@@ -123,8 +123,10 @@ public class NatPostroutingChainRule {
             }
             sbRule.append(" -o ");
             sbRule.append(this.dstInterface);
-            sbRule.append(" -p ");
-            sbRule.append(this.protocol);
+            if (this.protocol != null) {
+                sbRule.append(" -p ");
+                sbRule.append(this.protocol);
+            }
             if (this.masquerade) {
                 sbRule.append(" -j MASQUERADE");
             }
@@ -170,7 +172,7 @@ public class NatPostroutingChainRule {
         StringBuilder sb = new StringBuilder();
         if (this.masquerade) {
             sb.append("-A ").append(getRuleTypeString(this.type));
-            if (this.srcNetwork != null && (this.type == RuleType.IP_FORWARDING || (!this.srcNetwork.equals("0.0.0.0")
+            if (this.srcNetwork != null && (this.type == RuleType.IP_FORWARDING || this.srcMask != 0 || (!this.srcNetwork.equals("0.0.0.0")
                     && !this.srcNetwork.equals("::") && !this.srcNetwork.equals("0:0:0:0:0:0:0:0")))) {
                 sb.append(" -s ").append(this.srcNetwork).append('/').append(this.srcMask);
             }

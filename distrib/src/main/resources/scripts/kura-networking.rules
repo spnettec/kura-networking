@@ -1,0 +1,13 @@
+// Copyright (c) 2026 YOFC IOT and others
+// SPDX-License-Identifier: EPL-2.0
+// Existing NM provider authorization, independent of the optional agent.
+// Core owns systemd and logind authorization.
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "kurad") {
+        return;
+    }
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
+        action.id === "org.freedesktop.ModemManager1.Location") {
+        return polkit.Result.YES;
+    }
+});

@@ -9,33 +9,19 @@
 # SPDX-License-Identifier: EPL-2.0
 #
 
-iptables_config_file=/etc/sysconfig/iptables
-ip6tables_config_file=/etc/sysconfig/ip6tables
+set -eo pipefail
 
-restore_rules_file() {
-    local rules_file="$1"
-    local restore_command="$2"
-
-    if [ ! -f "$rules_file" ]; then
-        return
-    fi
-
-    if grep -Eq "ETH_INTERFACE_|WIFI_INTERFACE_" "$rules_file"; then
-        echo "Skipping placeholder firewall rules: $rules_file"
-        return
-    fi
-
-    if ! command -v "$restore_command" > /dev/null 2>&1; then
-        echo "Skipping $rules_file: $restore_command is not available"
-        return
-    fi
-
-    "$restore_command" < "$rules_file"
-}
-
-if [ ! -f "$iptables_config_file" ] && [ ! -f "$ip6tables_config_file" ]; then
+# The durable ownership marker inhibits only this legacy writer. Do not infer
+# ownership from agent availability or restore old rules when the agent is down.
+if ! KURA_FIREWALL_HOME=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd); then
+    echo "Cannot determine the Kura firewall ownership location" >&2
+    exit 1
+fi
+if [ -e /etc/kura/firewall-owner-agent ] || [ -L /etc/kura/firewall-owner-agent ] ||
+        [ -e "${KURA_FIREWALL_HOME}/framework/firewall-owner-agent" ] ||
+        [ -L "${KURA_FIREWALL_HOME}/framework/firewall-owner-agent" ]; then
+    echo "Agent owns the firewall; preserving rules and legacy backups"
     exit 0
 fi
 
-restore_rules_file "$iptables_config_file" iptables-restore
-restore_rules_file "$ip6tables_config_file" ip6tables-restore
+exec /usr/bin/python3 -I -B "${KURA_FIREWALL_HOME}/libexec/addons/firewall/kura_firewall_boot.py" firewall-only

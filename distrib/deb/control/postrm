@@ -1,0 +1,163 @@
+#!/bin/bash
+# Copyright (c) 2026 YOFC IOT and others
+# SPDX-License-Identifier: EPL-2.0
+
+set -eu
+case "${1:-}" in
+    remove|--protect-nm-policy) action=protect ;;
+    purge|--settle-nm-policy) action=settle ;;
+    *) exit 0 ;;
+esac
+
+python3 -I -B - "${action}" <<'PY'
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+PACKAGE = 'kura-networking'
+POLICY = Path('/etc/NetworkManager/conf.d/99-kura-nm.conf')
+STATE = Path('/var/lib/kura-networking')
+DESTINATION = STATE / 'nm-policy-dpkg-obsolete'
+MARKER = STATE / 'nm-policy-diversion'
+RECEIPT = b'yofc-kura-networking-nm-policy-diversion-v1\n'
+ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def dpkg(*args):
+    return subprocess.check_output(args, env=ENV, text=True).rstrip('\n')
+
+
+def tracked():
+    rows = [line.split() for line in dpkg('dpkg-query', '-W', '-f=${Conffiles}', PACKAGE).splitlines()]
+    matches = [row for row in rows if row and row[0] == str(POLICY)]
+    require(len(matches) <= 1 and all(len(row) >= 2 and re.fullmatch(r'[a-f0-9]{32}|newconffile', row[1])
+                                     for row in matches), 'Invalid dpkg NM conffile entry')
+    return bool(matches)
+
+
+def directory(path):
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+            'Unsafe NM policy retention directory: ' + str(path))
+
+
+def marked():
+    for path in (*reversed(STATE.parents), STATE):
+        if path == STATE and not os.path.lexists(path):
+            return False
+        directory(path)
+    if not os.path.lexists(MARKER):
+        return False
+    fd = os.open(MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == info.st_gid == 0 and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size == len(RECEIPT)
+                and stream.read(len(RECEIPT) + 1) == RECEIPT, 'Invalid NM policy retention record')
+    return True
+
+
+def sync_state():
+    fd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def create_marker():
+    directory(STATE)
+    fd, temporary = tempfile.mkstemp(prefix='.nm-policy-diversion-', dir=STATE)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            os.fchown(stream.fileno(), 0, 0)
+            stream.write(RECEIPT)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, MARKER)
+        sync_state()
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+
+
+def route(known):
+    owner = dpkg('dpkg-divert', '--listpackage', str(POLICY))
+    target = dpkg('dpkg-divert', '--truename', str(POLICY))
+    if not owner and target == str(POLICY):
+        return False
+    require(known and owner == 'LOCAL' and target == str(DESTINATION), 'Foreign NM policy diversion requires review')
+    return True
+
+
+def check_destination():
+    require(not any(path.name == DESTINATION.name or path.name.startswith(DESTINATION.name + '.')
+                    for path in STATE.iterdir()), 'Reserved NM purge destination is occupied')
+
+
+def check_policy():
+    for parent in reversed(POLICY.parents):
+        if not os.path.lexists(parent):
+            return
+        directory(parent)
+    if os.path.lexists(POLICY):
+        info = POLICY.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and not info.st_mode & 0o022,
+                'NM policy retention requires a protected Root ordinary file')
+
+
+def divert(action):
+    subprocess.run(['dpkg-divert', '--local', '--no-rename', '--divert', str(DESTINATION), action, str(POLICY)],
+                   env=ENV, check=True)
+
+
+def main(action):
+    require(os.geteuid() == 0 and os.environ.get('DPKG_ROOT', '') in ('', '/')
+            and os.environ.get('DPKG_ADMINDIR', '/var/lib/dpkg') == '/var/lib/dpkg',
+            'Invalid NM policy retention environment')
+    known = marked()
+    if action == 'protect':
+        if not tracked():
+            return
+        check_policy()
+        directory(STATE)
+        check_destination()
+        if not route(known):
+            if not known:
+                create_marker()
+            divert('--add')
+            require(route(True), 'Failed to protect the retained NM policy')
+    elif known:
+        check_destination()
+        if tracked():
+            # Keep the route across a failed or interrupted purge while dpkg
+            # still has a conffile entry. Otherwise a retry could unlink POLICY.
+            require(route(True), 'Tracked NM policy has lost its purge protection')
+            return
+        if route(True):
+            divert('--remove')
+            require(not route(True), 'Failed to release the old NM policy route')
+        MARKER.unlink()
+        sync_state()
+
+
+try:
+    main(sys.argv[1])
+except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+    sys.exit('NM policy retention: ' + str(exc))
+PY
+
+if [ "${1:-}" = remove ]; then
+    # Keep the original order through prerm and dpkg's abort-remove callback.
+    false # KURA_EMBED_SIBLING_REGISTRY
+    update_sibling_registry remove networking /opt/eclipse kura
+fi

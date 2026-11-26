@@ -14,15 +14,18 @@
 package org.eclipse.kura.linux.net.iptables;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.FileReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.PrintWriter;
+import java.io.SequenceInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -31,6 +34,7 @@ import java.util.Set;
 
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.KuraIOException;
+import org.eclipse.kura.core.net.firewall.FloodingProtectionRules;
 import org.eclipse.kura.executor.Command;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.executor.CommandStatus;
@@ -41,6 +45,17 @@ import org.slf4j.LoggerFactory;
 public class IptablesConfig extends IptablesConfigConstants {
 
     private static final Logger logger = LoggerFactory.getLogger(IptablesConfig.class);
+    private static final int MODEL_LIMIT = 256 * 1024;
+    private final ThreadLocal<Boolean> publishing = new ThreadLocal<>();
+    private final Path installedRulesFile;
+
+    private static final class KernelRuleFailure extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        KernelRuleFailure(String message) {
+            super(message);
+        }
+    }
 
     protected Set<LocalRule> localRules;
     protected Set<PortForwardRule> portForwardRules;
@@ -53,6 +68,16 @@ public class IptablesConfig extends IptablesConfigConstants {
     protected CommandExecutorService executorService;
 
     public IptablesConfig() {
+        this(null, null);
+    }
+
+    public IptablesConfig(CommandExecutorService executorService) {
+        this(executorService, null);
+    }
+
+    IptablesConfig(CommandExecutorService executorService, Path installedRulesFile) {
+        this.executorService = executorService;
+        this.installedRulesFile = installedRulesFile;
         this.localRules = new LinkedHashSet<>();
         this.portForwardRules = new LinkedHashSet<>();
         this.autoNatRules = new LinkedHashSet<>();
@@ -63,13 +88,9 @@ public class IptablesConfig extends IptablesConfigConstants {
         this.allowIcmp = true;
     }
 
-    public IptablesConfig(CommandExecutorService executorService) {
-        this();
-        this.executorService = executorService;
-    }
-
     public IptablesConfig(Set<LocalRule> localRules, Set<PortForwardRule> portForwardRules, Set<NATRule> autoNatRules,
             Set<NATRule> natRules, boolean allowIcmp, CommandExecutorService executorService) {
+        this.installedRulesFile = null;
         this.localRules = localRules;
         this.portForwardRules = portForwardRules;
         this.autoNatRules = autoNatRules;
@@ -82,6 +103,10 @@ public class IptablesConfig extends IptablesConfigConstants {
     }
 
     public String getFirewallConfigFileName() {
+        return this.installedRulesFile == null ? getLegacyRulesFileName() : this.installedRulesFile.toString();
+    }
+
+    protected String getLegacyRulesFileName() {
         return FIREWALL_CONFIG_FILE_NAME;
     }
 
@@ -149,6 +174,10 @@ public class IptablesConfig extends IptablesConfigConstants {
         this.additionalFilterRules = additionalFilterRules;
     }
 
+    Set<String> effectiveAdditionalFilterRules() {
+        return new LinkedHashSet<>(this.additionalFilterRules);
+    }
+
     public Set<String> getAdditionalNatRules() {
         return this.additionalNatRules;
     }
@@ -169,21 +198,23 @@ public class IptablesConfig extends IptablesConfigConstants {
      * Clears all chains
      */
     public void clearAllChains() throws KuraException {
-        try (FileOutputStream fos = new FileOutputStream(getFirewallConfigTmpFileName());
-                PrintWriter writer = new PrintWriter(fos)) {
-            writer.println(STAR_NAT);
-            writer.println(COMMIT);
-            writer.println(STAR_FILTER);
-            writer.println(COMMIT);
-            writer.println(STAR_MANGLE);
-            writer.println(COMMIT);
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            try (FileOutputStream fos = new FileOutputStream(getFirewallConfigTmpFileName());
+                    PrintWriter writer = new PrintWriter(fos)) {
+                writer.println(STAR_NAT);
+                writer.println(COMMIT);
+                writer.println(STAR_FILTER);
+                writer.println(COMMIT);
+                writer.println(STAR_MANGLE);
+                writer.println(COMMIT);
 
-            File configFile = new File(getFirewallConfigTmpFileName());
-            if (configFile.exists()) {
-                restore(getFirewallConfigTmpFileName());
+                File configFile = new File(getFirewallConfigTmpFileName());
+                if (configFile.exists()) {
+                    restore(getFirewallConfigTmpFileName());
+                }
+            } catch (IOException e) {
+                throw new KuraIOException(e, "clear() :: failed to clear all chains");
             }
-        } catch (IOException e) {
-            throw new KuraIOException(e, "clear() :: failed to clear all chains");
         }
     }
 
@@ -191,23 +222,25 @@ public class IptablesConfig extends IptablesConfigConstants {
      * Apply a minimal configuration
      */
     public void applyBlockPolicy() throws KuraException {
-        try (FileOutputStream fos = new FileOutputStream(getFirewallConfigTmpFileName());
-                PrintWriter writer = new PrintWriter(fos)) {
-            writer.println(STAR_NAT);
-            writer.println(COMMIT);
-            writer.println(STAR_FILTER);
-            writer.println(IptablesConfigConstants.ALLOW_ALL_TRAFFIC_TO_LOOPBACK);
-            writer.println(IptablesConfigConstants.ALLOW_ONLY_INCOMING_TO_OUTGOING);
-            writer.println(COMMIT);
-            writer.println(STAR_MANGLE);
-            writer.println(COMMIT);
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            try (FileOutputStream fos = new FileOutputStream(getFirewallConfigTmpFileName());
+                    PrintWriter writer = new PrintWriter(fos)) {
+                writer.println(STAR_NAT);
+                writer.println(COMMIT);
+                writer.println(STAR_FILTER);
+                writer.println(IptablesConfigConstants.ALLOW_ALL_TRAFFIC_TO_LOOPBACK);
+                writer.println(IptablesConfigConstants.ALLOW_ONLY_INCOMING_TO_OUTGOING);
+                writer.println(COMMIT);
+                writer.println(STAR_MANGLE);
+                writer.println(COMMIT);
 
-            File configFile = new File(getFirewallConfigTmpFileName());
-            if (configFile.exists()) {
-                restore(getFirewallConfigTmpFileName());
+                File configFile = new File(getFirewallConfigTmpFileName());
+                if (configFile.exists()) {
+                    restore(getFirewallConfigTmpFileName());
+                }
+            } catch (IOException e) {
+                throw new KuraIOException(e, "applyBlockPolicy() :: failed to clear all chains");
             }
-        } catch (IOException e) {
-            throw new KuraIOException(e, "applyBlockPolicy() :: failed to clear all chains");
         }
     }
 
@@ -215,23 +248,25 @@ public class IptablesConfig extends IptablesConfigConstants {
      * Clears all Kura chains
      */
     public void clearAllKuraChains() {
-        internalFlush(INPUT_KURA_CHAIN, FILTER);
-        internalFlush(OUTPUT_KURA_CHAIN, FILTER);
-        internalFlush(FORWARD_KURA_CHAIN, FILTER);
-        internalFlush(FORWARD_KURA_PF_CHAIN, FILTER);
-        internalFlush(FORWARD_KURA_IPF_CHAIN, FILTER);
-        internalFlush(INPUT_KURA_CHAIN, NAT);
-        internalFlush(OUTPUT_KURA_CHAIN, NAT);
-        internalFlush(PREROUTING_KURA_CHAIN, NAT);
-        internalFlush(PREROUTING_KURA_PF_CHAIN, NAT);
-        internalFlush(POSTROUTING_KURA_CHAIN, NAT);
-        internalFlush(POSTROUTING_KURA_PF_CHAIN, NAT);
-        internalFlush(POSTROUTING_KURA_IPF_CHAIN, NAT);
-        internalFlush(INPUT_KURA_CHAIN, MANGLE);
-        internalFlush(OUTPUT_KURA_CHAIN, MANGLE);
-        internalFlush(FORWARD_KURA_CHAIN, MANGLE);
-        internalFlush(PREROUTING_KURA_CHAIN, MANGLE);
-        internalFlush(POSTROUTING_KURA_CHAIN, MANGLE);
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            internalFlush(INPUT_KURA_CHAIN, FILTER);
+            internalFlush(OUTPUT_KURA_CHAIN, FILTER);
+            internalFlush(FORWARD_KURA_CHAIN, FILTER);
+            internalFlush(FORWARD_KURA_PF_CHAIN, FILTER);
+            internalFlush(FORWARD_KURA_IPF_CHAIN, FILTER);
+            internalFlush(INPUT_KURA_CHAIN, NAT);
+            internalFlush(OUTPUT_KURA_CHAIN, NAT);
+            internalFlush(PREROUTING_KURA_CHAIN, NAT);
+            internalFlush(PREROUTING_KURA_PF_CHAIN, NAT);
+            internalFlush(POSTROUTING_KURA_CHAIN, NAT);
+            internalFlush(POSTROUTING_KURA_PF_CHAIN, NAT);
+            internalFlush(POSTROUTING_KURA_IPF_CHAIN, NAT);
+            internalFlush(INPUT_KURA_CHAIN, MANGLE);
+            internalFlush(OUTPUT_KURA_CHAIN, MANGLE);
+            internalFlush(FORWARD_KURA_CHAIN, MANGLE);
+            internalFlush(PREROUTING_KURA_CHAIN, MANGLE);
+            internalFlush(POSTROUTING_KURA_CHAIN, MANGLE);
+        }
     }
 
     private void internalFlush(String chain, String table) {
@@ -245,7 +280,7 @@ public class IptablesConfig extends IptablesConfigConstants {
         }
         CommandStatus status = execute(getIptablesCommand() + " -F " + chain + " -t " + table);
         if (!status.getExitStatus().isSuccessful()) {
-            logger.error("Failed to flush rules from chain {} in table {}", chain, table);
+            kernelFailure("Failed to flush rules from chain " + chain + " in table " + table);
         }
     }
 
@@ -271,110 +306,225 @@ public class IptablesConfig extends IptablesConfigConstants {
      * Saves rules from the localRules, portForwardRules, natRules, and autoNatRules
      * into the Kura chains in /etc/sysconfig/iptables
      */
-    public void saveKuraChains() throws KuraException {
-        try (FileOutputStream fos = new FileOutputStream(getFirewallConfigTmpFileName());
-                PrintWriter writer = new PrintWriter(fos)) {
-            writer.println(STAR_FILTER);
-            writer.println(IptablesConfigConstants.INPUT_DROP_POLICY);
-            writer.println(IptablesConfigConstants.FORWARD_DROP_POLICY);
-            writer.println(IptablesConfigConstants.OUTPUT_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.INPUT_KURA_POLICY);
-            writer.println(IptablesConfigConstants.OUTPUT_KURA_POLICY);
-            writer.println(IptablesConfigConstants.FORWARD_KURA_POLICY);
-            writer.println(IptablesConfigConstants.FORWARD_KURA_PF_POLICY);
-            writer.println(IptablesConfigConstants.FORWARD_KURA_IPF_POLICY);
-            writer.println(IptablesConfigConstants.ADD_INPUT_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_OUTPUT_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_FORWARD_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_FORWARD_KURA_PF_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_FORWARD_KURA_IPF_CHAIN);
-            saveFilterTable(writer);
-            writer.println(COMMIT);
-            writer.println(STAR_NAT);
-            writer.println(IptablesConfigConstants.INPUT_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.OUTPUT_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.PREROUTING_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.POSTROUTING_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.PREROUTING_KURA_POLICY);
-            writer.println(IptablesConfigConstants.PREROUTING_KURA_PF_POLICY);
-            writer.println(IptablesConfigConstants.POSTROUTING_KURA_POLICY);
-            writer.println(IptablesConfigConstants.POSTROUTING_KURA_PF_POLICY);
-            writer.println(IptablesConfigConstants.POSTROUTING_KURA_IPF_POLICY);
-            writer.println(IptablesConfigConstants.INPUT_KURA_POLICY);
-            writer.println(IptablesConfigConstants.OUTPUT_KURA_POLICY);
-            writer.println(IptablesConfigConstants.ADD_PREROUTING_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_PREROUTING_KURA_PF_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_POSTROUTING_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_POSTROUTING_KURA_PF_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_POSTROUTING_KURA_IPF_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_INPUT_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_OUTPUT_KURA_CHAIN);
-            saveNatTable(writer);
-            writer.println(COMMIT);
-            writer.println(STAR_MANGLE);
-            writer.println(IptablesConfigConstants.INPUT_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.OUTPUT_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.FORWARD_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.PREROUTING_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.POSTROUTING_ACCEPT_POLICY);
-            writer.println(IptablesConfigConstants.PREROUTING_KURA_POLICY);
-            writer.println(IptablesConfigConstants.POSTROUTING_KURA_POLICY);
-            writer.println(IptablesConfigConstants.INPUT_KURA_POLICY);
-            writer.println(IptablesConfigConstants.OUTPUT_KURA_POLICY);
-            writer.println(IptablesConfigConstants.FORWARD_KURA_POLICY);
-            writer.println(IptablesConfigConstants.ADD_PREROUTING_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_POSTROUTING_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_INPUT_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_OUTPUT_KURA_CHAIN);
-            writer.println(IptablesConfigConstants.ADD_FORWARD_KURA_CHAIN);
-            saveMangleTable(writer);
-            writer.println(COMMIT);
-        } catch (IOException e) {
-            throw new KuraIOException(e, "save() :: failed to create rules file");
+    /** Pure rendering of the same complete writer used by saveKuraChains. */
+    public String renderKuraChains() {
+        String value = renderRules();
+        if (value.getBytes(StandardCharsets.UTF_8).length > MODEL_LIMIT) {
+            throw new IllegalStateException("RESOURCE_EXHAUSTED: legacy model ruleset");
         }
+        return value;
+    }
 
-        File file = new File(getFirewallConfigTmpFileName());
-        if (file.exists()) {
-            try {
-                Files.move(file.toPath(), new File(getFirewallConfigFileName()).toPath(),
-                        StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException e) {
-                throw new KuraIOException("save() :: failed to save rules on file");
+    private String renderRules() {
+        var buffer = new java.io.StringWriter();
+        try (var writer = new PrintWriter(buffer)) {
+            writeKuraChains(writer);
+            writer.flush();
+        }
+        return buffer.toString();
+    }
+
+    private void writeKuraChains(PrintWriter writer) {
+        writer.println(STAR_FILTER);
+        writer.println(IptablesConfigConstants.INPUT_DROP_POLICY);
+        writer.println(IptablesConfigConstants.FORWARD_DROP_POLICY);
+        writer.println(IptablesConfigConstants.OUTPUT_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.INPUT_KURA_POLICY);
+        writer.println(IptablesConfigConstants.OUTPUT_KURA_POLICY);
+        writer.println(IptablesConfigConstants.FORWARD_KURA_POLICY);
+        writer.println(IptablesConfigConstants.FORWARD_KURA_PF_POLICY);
+        writer.println(IptablesConfigConstants.FORWARD_KURA_IPF_POLICY);
+        writer.println(IptablesConfigConstants.ADD_INPUT_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_OUTPUT_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_FORWARD_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_FORWARD_KURA_PF_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_FORWARD_KURA_IPF_CHAIN);
+        saveFilterTable(writer);
+        writer.println(COMMIT);
+        writer.println(STAR_NAT);
+        writer.println(IptablesConfigConstants.INPUT_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.OUTPUT_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.PREROUTING_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.POSTROUTING_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.PREROUTING_KURA_POLICY);
+        writer.println(IptablesConfigConstants.PREROUTING_KURA_PF_POLICY);
+        writer.println(IptablesConfigConstants.POSTROUTING_KURA_POLICY);
+        writer.println(IptablesConfigConstants.POSTROUTING_KURA_PF_POLICY);
+        writer.println(IptablesConfigConstants.POSTROUTING_KURA_IPF_POLICY);
+        writer.println(IptablesConfigConstants.INPUT_KURA_POLICY);
+        writer.println(IptablesConfigConstants.OUTPUT_KURA_POLICY);
+        writer.println(IptablesConfigConstants.ADD_PREROUTING_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_PREROUTING_KURA_PF_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_POSTROUTING_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_POSTROUTING_KURA_PF_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_POSTROUTING_KURA_IPF_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_INPUT_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_OUTPUT_KURA_CHAIN);
+        saveNatTable(writer);
+        writer.println(COMMIT);
+        writer.println(STAR_MANGLE);
+        writer.println(IptablesConfigConstants.INPUT_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.OUTPUT_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.FORWARD_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.PREROUTING_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.POSTROUTING_ACCEPT_POLICY);
+        writer.println(IptablesConfigConstants.PREROUTING_KURA_POLICY);
+        writer.println(IptablesConfigConstants.POSTROUTING_KURA_POLICY);
+        writer.println(IptablesConfigConstants.INPUT_KURA_POLICY);
+        writer.println(IptablesConfigConstants.OUTPUT_KURA_POLICY);
+        writer.println(IptablesConfigConstants.FORWARD_KURA_POLICY);
+        writer.println(IptablesConfigConstants.ADD_PREROUTING_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_POSTROUTING_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_INPUT_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_OUTPUT_KURA_CHAIN);
+        writer.println(IptablesConfigConstants.ADD_FORWARD_KURA_CHAIN);
+        saveMangleTable(writer);
+        writer.println(COMMIT);
+    }
+
+    public void saveKuraChains() throws KuraException {
+        try (var legacyLease = FirewallOwnership.enterLegacy(); var rules = prepareKuraChains()) {
+            rules.publish();
+        } catch (IOException e) {
+            throw new KuraIOException(e, "Could not save firewall rules to " + getFirewallConfigFileName());
+        }
+    }
+
+    PreparedFirewallRules prepareKuraChains() throws IOException {
+        return PreparedFirewallRules.stage(Path.of(getFirewallConfigFileName()),
+                renderRules().getBytes(StandardCharsets.UTF_8));
+    }
+
+    void checkCandidate(PreparedFirewallRules rules) throws KuraException {
+        checkKernelTables();
+        if (this.executorService == null) {
+            throw new KuraIOException(COMMAND_EXECUTOR_SERVICE_MESSAGE);
+        }
+        // The installed extensions parse the staged bytes before the old chains are touched.
+        // A successful parse cannot attest the later kernel commit.
+        String program = getIptablesCommand() + "-restore";
+        var command = new Command(new String[] { program, "--noflush", "--test", rules.stagedPath().toString() });
+        var status = this.executorService.execute(command).getExitStatus();
+        if (!status.isSuccessful()) {
+            throw new KuraIOException(program + " rejected the staged firewall rules (exit " + status.getExitCode() + ")");
+        }
+    }
+
+    private void checkKernelTables() throws KuraException {
+        String managed = System.getenv("KURA_MANAGED_FIREWALL_TABLES");
+        if (managed != null) {
+            if (!"1".equals(managed)) {
+                throw new KuraIOException("Invalid managed firewall reader setting");
+            }
+            checkManagedTables();
+            return;
+        }
+        if (this.executorService == null) {
+            throw new KuraIOException(COMMAND_EXECUTOR_SERVICE_MESSAGE);
+        }
+        for (String table : List.of(FILTER, NAT, MANGLE)) {
+            var command = new Command(new String[] { getIptablesCommand(), "-t", table, "-S" });
+            command.setOutputStream(OutputStream.nullOutputStream());
+            command.setErrorStream(OutputStream.nullOutputStream());
+            var status = this.executorService.execute(command).getExitStatus();
+            if (!status.isSuccessful()) {
+                throw new KuraIOException("Cannot access the " + getIptablesCommand() + " " + table
+                        + " table (exit " + status.getExitCode() + ")");
             }
         }
+    }
 
+    private void checkManagedTables() throws KuraException {
+        String program = getIptablesCommand();
+        byte family = switch (program) {
+        case "iptables" -> '4';
+        case "ip6tables" -> '6';
+        default -> throw new KuraIOException("Unsupported firewall family: " + program);
+        };
+        try {
+            byte status = SystemReaderSocket.query(Path.of("/run/kura-firewall-tables.sock"), family);
+            if (status != '1') {
+                String table = switch (status) {
+                case 'F' -> FILTER;
+                case 'N' -> NAT;
+                case 'M' -> MANGLE;
+                default -> throw new IOException("Invalid firewall reader response");
+                };
+                throw new KuraIOException("Cannot access the " + program + " " + table + " table");
+            }
+        } catch (IOException e) {
+            throw new KuraIOException(e, "Cannot check " + program + " kernel tables");
+        }
+    }
+
+    void applyInitialRules() throws KuraException {
+        try (var legacyLease = FirewallOwnership.enterLegacy(); var rules = prepareKuraChains()) {
+            if (ManagedFirewallPublication.enabled()) {
+                new ManagedFirewallPublication(this).initialize(rules);
+            } else {
+                checkCandidate(rules);
+                applyKuraChains(false);
+            }
+        } catch (IOException e) {
+            throw new KuraIOException(e, "Could not stage initial firewall rules for " + getFirewallConfigFileName());
+        }
+    }
+
+    void applyKuraChains(boolean replace) throws KuraException {
+        this.publishing.set(true);
+        try {
+            if (replace) {
+                clearAllKuraChains();
+            }
+            applyRules();
+        } catch (KernelRuleFailure e) {
+            throw new KuraIOException(e, "Firewall application did not complete: " + e.getMessage());
+        } finally {
+            this.publishing.remove();
+        }
+    }
+
+    private void kernelFailure(String message) {
+        if (Boolean.TRUE.equals(this.publishing.get())) {
+            throw new KernelRuleFailure(message);
+        }
+        logger.error(message);
     }
 
     private void internalSave(String path) {
-        CommandStatus status;
-        if (this.executorService != null) {
-            if (path == null) {
-                path = getFirewallConfigFileName();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            CommandStatus status;
+            if (this.executorService != null) {
+                if (path == null) {
+                    path = getFirewallConfigFileName();
+                }
+                status = execute(getIptablesCommand() + "-save > " + path);
+                if (!status.getExitStatus().isSuccessful()) {
+                    logger.error("Failed to save rules in {}", path);
+                }
+            } else {
+                logger.error(COMMAND_EXECUTOR_SERVICE_MESSAGE);
+                throw new IllegalArgumentException(COMMAND_EXECUTOR_SERVICE_MESSAGE);
             }
-            status = execute(getIptablesCommand() + "-save > " + path);
-            if (!status.getExitStatus().isSuccessful()) {
-                logger.error("Failed to save rules in {}", path);
-            }
-        } else {
-            logger.error(COMMAND_EXECUTOR_SERVICE_MESSAGE);
-            throw new IllegalArgumentException(COMMAND_EXECUTOR_SERVICE_MESSAGE);
         }
     }
 
     private CommandStatus execute(String commandLine) {
-        Command command = new Command(commandLine.split(" "));
-        command.setExecuteInAShell(true);
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        ByteArrayOutputStream err = new ByteArrayOutputStream();
-        command.setErrorStream(err);
-        command.setOutputStream(out);
-        CommandStatus status = this.executorService.execute(command);
-        if (logger.isDebugEnabled()) {
-            logger.debug("execute command {} :: exited with code - {}", command, status.getExitStatus().getExitCode());
-            logger.debug("execute stderr {}", new String(err.toByteArray(), StandardCharsets.UTF_8));
-            logger.debug("execute stdout {}", new String(out.toByteArray(), StandardCharsets.UTF_8));
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            Command command = new Command(commandLine.split(" "));
+            command.setExecuteInAShell(true);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ByteArrayOutputStream err = new ByteArrayOutputStream();
+            command.setErrorStream(err);
+            command.setOutputStream(out);
+            CommandStatus status = this.executorService.execute(command);
+            if (logger.isDebugEnabled()) {
+                logger.debug("execute command {} :: exited with code - {}", command, status.getExitStatus().getExitCode());
+                logger.debug("execute stderr {}", new String(err.toByteArray(), StandardCharsets.UTF_8));
+                logger.debug("execute stdout {}", new String(out.toByteArray(), StandardCharsets.UTF_8));
+            }
+            return status;
         }
-        return status;
     }
 
     /*
@@ -383,24 +533,26 @@ public class IptablesConfig extends IptablesConfigConstants {
      * Temporary configuration file is deleted upon completion.
      */
     public void restore(String filename) {
-        try {
-            if (this.executorService != null) {
-                CommandStatus status = execute(getIptablesCommand() + "-restore " + filename);
-                if (!status.getExitStatus().isSuccessful()) {
-                    logger.error("Failed to restore rules from {}", filename);
-                }
-            } else {
-                logger.error(COMMAND_EXECUTOR_SERVICE_MESSAGE);
-                throw new IllegalArgumentException(COMMAND_EXECUTOR_SERVICE_MESSAGE);
-            }
-        } finally {
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
             try {
-                File configFile = new File(filename);
-                if (Files.deleteIfExists(configFile.toPath())) {
-                    logger.debug("restore() :: removing the {} file", filename);
+                if (this.executorService != null) {
+                    CommandStatus status = execute(getIptablesCommand() + "-restore " + filename);
+                    if (!status.getExitStatus().isSuccessful()) {
+                        logger.error("Failed to restore rules from {}", filename);
+                    }
+                } else {
+                    logger.error(COMMAND_EXECUTOR_SERVICE_MESSAGE);
+                    throw new IllegalArgumentException(COMMAND_EXECUTOR_SERVICE_MESSAGE);
                 }
-            } catch (IOException e) {
-                logger.error("Cannot delete file {}", filename, e);
+            } finally {
+                try {
+                    File configFile = new File(filename);
+                    if (Files.deleteIfExists(configFile.toPath())) {
+                        logger.debug("restore() :: removing the {} file", filename);
+                    }
+                } catch (IOException e) {
+                    logger.error("Cannot delete file {}", filename, e);
+                }
             }
         }
     }
@@ -453,7 +605,7 @@ public class IptablesConfig extends IptablesConfigConstants {
         if (writer == null) {
             CommandStatus status = execute((getIptablesCommand() + " " + filterForwardChainRule));
             if (!status.getExitStatus().isSuccessful()) {
-                logger.error("Failed to apply forward rules to filter table");
+                kernelFailure("Failed to apply forward rules to filter table");
             }
         } else {
             writer.println(filterForwardChainRule);
@@ -466,7 +618,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 if (writer == null) {
                     CommandStatus status = execute((getIptablesCommand() + " " + lr));
                     if (!status.getExitStatus().isSuccessful()) {
-                        logger.error("Failed to apply local rules to filter table");
+                        kernelFailure("Failed to apply local rules to filter table");
                     }
                 } else {
                     writer.println(lr);
@@ -491,7 +643,7 @@ public class IptablesConfig extends IptablesConfigConstants {
         if (writer == null) {
             CommandStatus status = execute((getIptablesCommand() + " " + filterForwardChainRule));
             if (!status.getExitStatus().isSuccessful()) {
-                logger.error("Failed to apply auto nat rules");
+                kernelFailure("Failed to apply auto nat rules");
             }
         } else {
             writer.println(filterForwardChainRule);
@@ -514,7 +666,7 @@ public class IptablesConfig extends IptablesConfigConstants {
         if (writer == null) {
             CommandStatus status = execute((getIptablesCommand() + " " + filterForwardChainRule));
             if (!status.getExitStatus().isSuccessful()) {
-                logger.error("Failed to apply forward rules");
+                kernelFailure("Failed to apply forward rules");
             }
         } else {
             writer.println(filterForwardChainRule);
@@ -522,11 +674,11 @@ public class IptablesConfig extends IptablesConfigConstants {
     }
 
     private void writeAdditionalRulesToFilterTable(PrintWriter writer) {
-        for (String filterRule : this.additionalFilterRules) {
+        for (String filterRule : effectiveAdditionalFilterRules()) {
             if (writer == null) {
                 CommandStatus status = execute((getIptablesCommand() + " -t " + FILTER + " " + filterRule));
                 if (!status.getExitStatus().isSuccessful()) {
-                    logger.error("Failed to apply additional rules to filter table");
+                    kernelFailure("Failed to apply additional rules to filter table");
                 }
             } else {
                 writer.println(filterRule);
@@ -578,7 +730,7 @@ public class IptablesConfig extends IptablesConfigConstants {
             CommandStatus status = execute(
                     (getIptablesCommand() + " -t " + NAT + " " + autoNatRule.getNatPostroutingChainRule()));
             if (!status.getExitStatus().isSuccessful()) {
-                logger.error("Failed to apply postrouting rules to nat table");
+                kernelFailure("Failed to apply postrouting rules to nat table");
             }
         } else {
             writer.println(autoNatRule.getNatPostroutingChainRule());
@@ -594,7 +746,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                     CommandStatus statusPost = execute(
                             (getIptablesCommand() + " -t " + NAT + " " + portForwardRule.getNatPostroutingChainRule()));
                     if (!statusPre.getExitStatus().isSuccessful() || !statusPost.getExitStatus().isSuccessful()) {
-                        logger.error("Failed to apply pre/postrouting rules to nat table");
+                        kernelFailure("Failed to apply pre/postrouting rules to nat table");
                     }
                 } else {
                     writer.println(portForwardRule.getNatPreroutingChainRule());
@@ -609,7 +761,7 @@ public class IptablesConfig extends IptablesConfigConstants {
             if (writer == null) {
                 CommandStatus status = execute((getIptablesCommand() + " -t " + NAT + " " + natRule));
                 if (!status.getExitStatus().isSuccessful()) {
-                    logger.error("Failed to apply additional rules to nat table");
+                    kernelFailure("Failed to apply additional rules to nat table");
                 }
             } else {
                 writer.println(natRule);
@@ -631,7 +783,7 @@ public class IptablesConfig extends IptablesConfigConstants {
             if (writer == null) {
                 CommandStatus status = execute((getIptablesCommand() + " -t " + MANGLE + " " + mangleRule));
                 if (!status.getExitStatus().isSuccessful()) {
-                    logger.error("Failed to apply prerouting rules to mangle table");
+                    kernelFailure("Failed to apply prerouting rules to mangle table");
                 }
             } else {
                 writer.println(mangleRule);
@@ -651,14 +803,47 @@ public class IptablesConfig extends IptablesConfigConstants {
         List<NatPreroutingChainRule> natPreroutingChain = new ArrayList<>();
         List<NatPostroutingChainRule> natPostroutingChain = new ArrayList<>();
         List<FilterForwardChainRule> filterForwardChain = new ArrayList<>();
-        try (FileReader fr = new FileReader(getFirewallConfigFileName());
-                BufferedReader br = new BufferedReader(fr)) {
-            parseIptablesRules(natPreroutingChain, natPostroutingChain, filterForwardChain, br);
-            // ! done parsing !
+        try (var input = Files.newInputStream(iptablesFile.toPath())) {
+            byte[] prefix = input.readNBytes(MODEL_LIMIT + 1);
+            try (var reader = new BufferedReader(new InputStreamReader(
+                    new SequenceInputStream(new ByteArrayInputStream(prefix), input), StandardCharsets.UTF_8))) {
+                parseIptablesRules(natPreroutingChain, natPostroutingChain, filterForwardChain, reader);
+            }
             parsePortForwardingRules(natPreroutingChain, natPostroutingChain);
             parseIpForwardingRules(natPreroutingChain, natPostroutingChain, filterForwardChain);
+            if (prefix.length <= MODEL_LIMIT) {
+                restoreFloodingProtection(prefix);
+            }
         } catch (IOException e) {
             throw new KuraIOException(e, "restore() :: failed to read configuration file");
+        }
+    }
+
+    private void restoreFloodingProtection(byte[] saved) {
+        // Older files do not label the provider rules. Reconstruct each supported combination from
+        // packaged policy and parsed business rules. Adopt it only if the entire writer output matches.
+        boolean ipv6 = this instanceof IptablesConfigIPv6;
+        var preset = ipv6 ? FloodingProtectionRules.IPV6 : FloodingProtectionRules.IPV4;
+        IptablesConfig candidate = ipv6
+                ? new IptablesConfigIPv6(this.localRules, this.portForwardRules, this.autoNatRules, this.natRules,
+                        this.allowIcmp, null)
+                : new IptablesConfig(this.localRules, this.portForwardRules, this.autoNatRules, this.natRules,
+                        this.allowIcmp, null);
+        for (boolean flooding : List.of(false, true)) {
+            if (flooding) {
+                candidate.setAdditionalFilterRules(new LinkedHashSet<>(preset.filterRules()));
+                candidate.setAdditionalMangleRules(new LinkedHashSet<>(preset.mangleRules()));
+            }
+            for (boolean icmp : List.of(this.allowIcmp, !this.allowIcmp)) {
+                candidate.setAllowIcmp(icmp);
+                if (Arrays.equals(saved, candidate.renderRules().getBytes(StandardCharsets.UTF_8))) {
+                    this.allowIcmp = icmp;
+                    this.additionalFilterRules = candidate.additionalFilterRules;
+                    this.additionalNatRules = candidate.additionalNatRules;
+                    this.additionalMangleRules = candidate.additionalMangleRules;
+                    return;
+                }
+            }
         }
     }
 
@@ -882,33 +1067,35 @@ public class IptablesConfig extends IptablesConfigConstants {
      * flooding protection rules if needed.
      */
     public void applyRules() {
-        applyPolicies();
-        createKuraChains();
-        applyLoopbackRules();
-        applyIncomingToOutcomingRules();
-        applyIcmpRules();
-        writeLocalRulesToFilterTable(null);
-        writePortForwardRulesToFilterTable(null);
-        writeAutoNatRulesToFilterTable(null);
-        writeNatRulesToFilterTable(null);
-        writePortForwardRulesToNatTable(null);
-        writeAutoNatRulesToNatTable(null);
-        writeNatRulesToNatTable(null);
-        writeAdditionalRulesToFilterTable(null);
-        writeAdditionalRulesToNatTable(null);
-        writeAdditionalRulesToMangleTable(null);
-        createKuraChainsReturnRules();
+        try (var legacyLease = FirewallOwnership.enterLegacy()) {
+            applyPolicies();
+            createKuraChains();
+            applyLoopbackRules();
+            applyIncomingToOutcomingRules();
+            applyIcmpRules();
+            writeLocalRulesToFilterTable(null);
+            writePortForwardRulesToFilterTable(null);
+            writeAutoNatRulesToFilterTable(null);
+            writeNatRulesToFilterTable(null);
+            writePortForwardRulesToNatTable(null);
+            writeAutoNatRulesToNatTable(null);
+            writeNatRulesToNatTable(null);
+            writeAdditionalRulesToFilterTable(null);
+            writeAdditionalRulesToNatTable(null);
+            writeAdditionalRulesToMangleTable(null);
+            createKuraChainsReturnRules();
+        }
     }
 
     private void applyPolicies() {
         if (!execute(getIptablesCommand() + " " + String.join(" ", IptablesConfigConstants.IPTABLES_INPUT_DROP_POLICY))
                 .getExitStatus().isSuccessful()) {
-            logger.error("Failed to apply policy to chain INPUT");
+            kernelFailure("Failed to apply policy to chain INPUT");
         }
         if (!execute(
                 getIptablesCommand() + " " + String.join(" ", IptablesConfigConstants.IPTABLES_FORWARD_DROP_POLICY))
                 .getExitStatus().isSuccessful()) {
-            logger.error("Failed to apply policy to chain FORWARD");
+            kernelFailure("Failed to apply policy to chain FORWARD");
         }
     }
 
@@ -927,7 +1114,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_INPUT_KURA_CHAIN_MANGLE)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -937,7 +1124,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_OUTPUT_KURA_CHAIN_MANGLE)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -947,7 +1134,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_FORWARD_KURA_CHAIN_MANGLE)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -957,7 +1144,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_PREROUTING_KURA_CHAIN_MANGLE)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -967,7 +1154,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_POSTROUTING_KURA_CHAIN_MANGLE))
                 .getExitStatus().isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
     }
@@ -981,7 +1168,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_INPUT_KURA_CHAIN_NAT)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -991,7 +1178,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_OUTPUT_KURA_CHAIN_NAT)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -1001,7 +1188,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_PREROUTING_KURA_CHAIN)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -1011,7 +1198,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_PREROUTING_KURA_PF_CHAIN)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -1021,7 +1208,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_POSTROUTING_KURA_CHAIN)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -1031,7 +1218,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_POSTROUTING_KURA_PF_CHAIN)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -1041,7 +1228,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_POSTROUTING_KURA_IPF_CHAIN)).getExitStatus()
                 .isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
     }
 
@@ -1053,7 +1240,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 getIptablesCommand() + " " + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_INPUT_KURA_CHAIN))
                 .getExitStatus().isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -1063,7 +1250,7 @@ public class IptablesConfig extends IptablesConfigConstants {
                 getIptablesCommand() + " " + String.join(" ", IptablesConfigConstants.IPTABLES_CHECK_OUTPUT_KURA_CHAIN))
                 .getExitStatus().isSuccessful()
                 && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -1071,7 +1258,7 @@ public class IptablesConfig extends IptablesConfigConstants {
         rule = getIptablesCommand() + " " + IptablesConfigConstants.ADD_FORWARD_KURA_CHAIN + " -t " + FILTER;
         if (!execute(getIptablesCommand() + " " + String.join(" ", IPTABLES_CHECK_FORWARD_KURA_CHAIN)).getExitStatus()
                 .isSuccessful() && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -1079,7 +1266,7 @@ public class IptablesConfig extends IptablesConfigConstants {
         rule = getIptablesCommand() + " " + IptablesConfigConstants.ADD_FORWARD_KURA_PF_CHAIN + " -t " + FILTER;
         if (!execute(getIptablesCommand() + " " + String.join(" ", IPTABLES_CHECK_FORWARD_KURA_PF_CHAIN))
                 .getExitStatus().isSuccessful() && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
 
         execute(getIptablesCommand() + " "
@@ -1087,7 +1274,7 @@ public class IptablesConfig extends IptablesConfigConstants {
         rule = getIptablesCommand() + " " + IptablesConfigConstants.ADD_FORWARD_KURA_IPF_CHAIN + " -t " + FILTER;
         if (!execute(getIptablesCommand() + " " + String.join(" ", IPTABLES_CHECK_FORWARD_KURA_IPF_CHAIN))
                 .getExitStatus().isSuccessful() && !execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_CREATION_FAILED_MESSAGE);
+            kernelFailure(CHAIN_CREATION_FAILED_MESSAGE);
         }
     }
 
@@ -1095,14 +1282,14 @@ public class IptablesConfig extends IptablesConfigConstants {
         if (!execute(
                 (getIptablesCommand() + " " + IptablesConfigConstants.ALLOW_ALL_TRAFFIC_TO_LOOPBACK + " -t " + FILTER))
                 .getExitStatus().isSuccessful()) {
-            logger.error("Failed to apply rules to loopback interface");
+            kernelFailure("Failed to apply rules to loopback interface");
         }
     }
 
     private void applyIncomingToOutcomingRules() {
         if (!execute((getIptablesCommand() + " " + IptablesConfigConstants.ALLOW_ONLY_INCOMING_TO_OUTGOING + " -t "
                 + FILTER)).getExitStatus().isSuccessful()) {
-            logger.error("Failed to apply incoming/outcoming rules");
+            kernelFailure("Failed to apply incoming/outcoming rules");
         }
     }
 
@@ -1111,14 +1298,14 @@ public class IptablesConfig extends IptablesConfigConstants {
             for (String allowIcmpRule : getAllowIcmp()) {
                 if (!execute((getIptablesCommand() + " " + allowIcmpRule + " -t " + FILTER)).getExitStatus()
                         .isSuccessful()) {
-                    logger.error("Failed to apply {} rule", allowIcmpRule);
+                    kernelFailure("Failed to apply required ICMP rule");
                 }
             }
         } else {
             for (String doNotAllowIcmpRule : getNotAllowIcmp()) {
                 if (!execute((getIptablesCommand() + " " + doNotAllowIcmpRule + " -t " + FILTER)).getExitStatus()
                         .isSuccessful()) {
-                    logger.error("Failed to apply {} rule", doNotAllowIcmpRule);
+                    kernelFailure("Failed to apply required ICMP rule");
                 }
             }
         }
@@ -1134,77 +1321,77 @@ public class IptablesConfig extends IptablesConfigConstants {
         String rule;
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_INPUT_KURA_CHAIN + " -t " + MANGLE;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_OUTPUT_KURA_CHAIN + " -t " + MANGLE;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_PREROUTING_KURA_CHAIN + " -t " + MANGLE;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_POSTROUTING_KURA_CHAIN + " -t " + MANGLE;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_FORWARD_KURA_CHAIN + " -t " + MANGLE;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
     }
 
     private void createKuraChainsReturnNatRules() {
         String rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_INPUT_KURA_CHAIN + " -t " + NAT;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_OUTPUT_KURA_CHAIN + " -t " + NAT;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_PREROUTING_KURA_CHAIN + " -t " + NAT;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_PREROUTING_KURA_PF_CHAIN + " -t " + NAT;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_POSTROUTING_KURA_CHAIN + " -t " + NAT;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_POSTROUTING_KURA_PF_CHAIN + " -t " + NAT;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         rule = getIptablesCommand() + " " + IptablesConfigConstants.RETURN_POSTROUTING_KURA_IPF_CHAIN + " -t " + NAT;
         if (!execute(rule).getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
     }
 
     private void createKuraChainsReturnFilterRules() {
         if (!execute((getIptablesCommand() + " " + IptablesConfigConstants.RETURN_INPUT_KURA_CHAIN)).getExitStatus()
                 .isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         if (!execute((getIptablesCommand() + " " + IptablesConfigConstants.RETURN_OUTPUT_KURA_CHAIN)).getExitStatus()
                 .isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         if (!execute((getIptablesCommand() + " " + IptablesConfigConstants.RETURN_FORWARD_KURA_CHAIN)).getExitStatus()
                 .isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         if (!execute((getIptablesCommand() + " " + IptablesConfigConstants.RETURN_FORWARD_KURA_PF_CHAIN))
                 .getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
         if (!execute((getIptablesCommand() + " " + IptablesConfigConstants.RETURN_FORWARD_KURA_IPF_CHAIN))
                 .getExitStatus().isSuccessful()) {
-            logger.error(CHAIN_RETURN_RULE_FAILED_MESSAGE);
+            kernelFailure(CHAIN_RETURN_RULE_FAILED_MESSAGE);
         }
     }
 }

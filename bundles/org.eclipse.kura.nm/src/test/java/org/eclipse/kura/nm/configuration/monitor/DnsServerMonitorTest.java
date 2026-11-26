@@ -18,9 +18,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.HashMap;
@@ -29,15 +36,23 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.testutil.TestUtil;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dns.DnsResolver;
+import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration.NetworkPrefix;
 import org.eclipse.kura.linux.net.dns.LinuxDns;
 import org.eclipse.kura.net.IP4Address;
+import org.eclipse.kura.net.IPAddress;
 import org.eclipse.kura.net.NetConfig;
+import org.eclipse.kura.net.NetworkPair;
 import org.eclipse.kura.net.dhcp.DhcpServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfigIP4;
 import org.eclipse.kura.net.dns.DnsServerService;
+import org.eclipse.kura.nm.NMDbusConnector;
 import org.eclipse.kura.nm.NetworkProperties;
 import org.eclipse.kura.nm.ScheduledTasks;
 import org.junit.jupiter.api.AfterEach;
@@ -51,14 +66,15 @@ import org.mockito.Mockito;
 public class DnsServerMonitorTest {
     private ScheduledTasks scheduledTasks;
     private MockedStatic<LinuxDns> dnsFactory;
+    private LinuxDns dns;
 
     @BeforeEach
-    void schedulerSetup() {
+    void schedulerSetup() throws IOException {
         this.scheduledTasks = new ScheduledTasks();
         this.dnsFactory = Mockito.mockStatic(LinuxDns.class);
-        LinuxDns dns = mock(LinuxDns.class);
-        when(dns.getDnServers()).thenReturn(Set.of());
-        this.dnsFactory.when(LinuxDns::getInstance).thenReturn(dns);
+        this.dns = mock(LinuxDns.class);
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(DnsResolver.parse("192.0.2.10")));
+        this.dnsFactory.when(LinuxDns::getInstance).thenReturn(this.dns);
     }
 
     @AfterEach
@@ -112,6 +128,273 @@ public class DnsServerMonitorTest {
         whenDnsServerMonitorIsStarted();
 
         thenDnsServerIsNotStarted();
+        verifyNoInteractions(this.dns);
+    }
+
+    @Test
+    void failedResolverReadPreservesAppliedConfiguration() throws IOException {
+        givenNetworkProperties();
+        givenDnsServerMonitor();
+        when(this.dns.readResolverEndpoints()).thenThrow(new IOException("Resolver was replaced"));
+
+        whenDnsServerMonitorIsStarted();
+
+        verifyNoInteractions(this.dnsServerServiceMock);
+    }
+
+    @Test
+    void effectiveResolversSwitchWithdrawAndReturnThroughTypedApplier() throws IOException, KuraException {
+        givenNetworkProperties();
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        DnsServerConfigurationApplier applier = (DnsServerConfigurationApplier) service;
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+
+        var lan = new NetworkPair<>((IP4Address) IPAddress.parseHostAddress("172.16.1.0"), (short) 24);
+        IP4Address first = (IP4Address) IPAddress.parseHostAddress("192.0.2.10");
+        IP4Address second = (IP4Address) IPAddress.parseHostAddress("192.0.2.20");
+        var initial = new DnsServerConfigIP4(Set.of(first), Set.of(lan));
+        var switched = new DnsServerConfigIP4(Set.of(second), Set.of(lan));
+        var disabled = new DnsServerConfigIP4(Set.of(), Set.of(lan));
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).applyLanConfiguration(initial, true);
+        when(service.getConfig()).thenReturn(initial);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyLanConfiguration(initial, true);
+
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(second)));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyLanConfiguration(switched, true);
+        when(service.getConfig()).thenReturn(switched);
+
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(second), DnsResolver.parse("127.0.0.53")));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyLanConfiguration(disabled, false);
+        when(service.getConfig()).thenReturn(disabled);
+
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(DnsResolver.parse("2001:db8::53")));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyLanConfiguration(disabled, false);
+
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(second)));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier, Mockito.times(2)).applyLanConfiguration(switched, true);
+    }
+
+    @Test
+    void pairedLanListenerKeepsSplitDnsOnTheSingleSupportedStub() throws IOException, KuraException {
+        givenNetworkProperties();
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        DnsServerConfigurationApplier applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsLanListener()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+        var lan = new NetworkPair<>((IP4Address) IPAddress.parseHostAddress("172.16.1.0"), (short) 24);
+        IP4Address stub = (IP4Address) IPAddress.parseHostAddress("127.0.0.53");
+        IPAddress direct = IPAddress.parseHostAddress("192.0.2.10");
+        var active = new DnsServerConfigIP4(Set.of(stub), Set.of(lan));
+        var disabled = new DnsServerConfigIP4(Set.of(), Set.of(lan));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(stub), new DnsResolver(direct)));
+
+        whenDnsServerMonitorIsStarted();
+
+        verify(applier).applyLanConfiguration(active, true);
+        when(service.getConfig()).thenReturn(active);
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(stub), new DnsResolver(direct),
+                DnsResolver.parse("::1")));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyLanConfiguration(disabled, false);
+    }
+
+    @Test
+    void dualStackListenerSeparatesExplicitLanFamiliesFromUpstreamTransport() throws IOException, KuraException {
+        givenNetworkProperties();
+        Map<String, Object> properties = this.networkProperties.getProperties();
+        properties.put("net.interface.eth0.config.ip6.dnsProxy.enabled", true);
+        properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledLAN");
+        properties.put("net.interface.eth0.config.ip6.address.method", "netIPv6MethodManual");
+        properties.put("net.interface.eth0.config.ip6.address", "fd37::1");
+        properties.put("net.interface.eth0.config.ip6.prefix", (short) 64);
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        DnsServerConfigurationApplier applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+        DnsResolver resolver = DnsResolver.parse("2001:db8:2::53");
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(resolver));
+        var lan4 = new NetworkPrefix(IPAddress.parseHostAddress("172.16.1.1"), (short) 24);
+        var lan6 = new NetworkPrefix(IPAddress.parseHostAddress("fd37::"), (short) 64);
+        var dual = new DualStackDnsConfiguration(Set.of(resolver), Set.of(lan4, lan6));
+        var onlyV4 = new DualStackDnsConfiguration(Set.of(resolver), Set.of(lan4));
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).applyDualStackLanConfiguration(dual);
+        when(applier.getDualStackLanConfiguration()).thenReturn(dual);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyDualStackLanConfiguration(dual);
+
+        properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledWAN");
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyDualStackLanConfiguration(onlyV4);
+    }
+
+    @Test
+    void dualStackListenerLeavesOnLinkPeersButCannotForwardToItself() throws IOException, KuraException {
+        givenNetworkProperties(false);
+        var properties = this.networkProperties.getProperties();
+        properties.put("net.interface.eth0.config.ip6.dnsProxy.enabled", true);
+        properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledLAN");
+        properties.put("net.interface.eth0.config.ip6.address.method", "netIPv6MethodManual");
+        properties.put("net.interface.eth0.config.ip6.address", "fd37:0:0:0:8000::1");
+        properties.put("net.interface.eth0.config.ip6.prefix", (short) 65);
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+        var own = DnsResolver.parse("fd37:0:0:0:8000::1");
+        var peer = DnsResolver.parse("fd37:0:0:0:8000::53");
+        var outside = DnsResolver.parse("fd37::53");
+        var lan = new NetworkPrefix(own.address(), (short) 65);
+        var active = new DualStackDnsConfiguration(Set.of(peer, outside), Set.of(lan));
+        var disabled = new DualStackDnsConfiguration(Set.of(), Set.of());
+        var nic = mock(NetworkInterface.class);
+        var ownAddress = InetAddress.getByAddress(own.address().getAddress());
+        var outsideAddress = InetAddress.getByAddress(outside.address().getAddress());
+        try (MockedStatic<NetworkInterface> interfaces = Mockito.mockStatic(NetworkInterface.class)) {
+            interfaces.when(() -> NetworkInterface.getByInetAddress(ownAddress)).thenReturn(nic);
+            interfaces.when(() -> NetworkInterface.getByInetAddress(outsideAddress)).thenReturn(nic);
+            when(this.dns.readResolverEndpoints()).thenReturn(Set.of(own, peer, outside));
+
+            whenDnsServerMonitorIsStarted();
+            verify(applier).applyDualStackLanConfiguration(active);
+            when(applier.getDualStackLanConfiguration()).thenReturn(active);
+
+            when(this.dns.readResolverEndpoints()).thenReturn(Set.of(own));
+            this.scheduledTasks.advance(Duration.ofMinutes(1));
+            verify(applier).applyDualStackLanConfiguration(disabled);
+        }
+    }
+
+    @Test
+    void startsWithTheVerifiedInstalledModelWithoutPublishingItAgain() throws IOException, KuraException {
+        givenNetworkProperties();
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of());
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(mock(CommandExecutorService.class), () -> service);
+        this.monitor.setNetworkProperties(this.networkProperties);
+        var disabled = new DualStackDnsConfiguration(Set.of(), Set.of());
+        when(applier.restoreDualStackLanConfiguration(disabled)).thenReturn(true);
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).restoreDualStackLanConfiguration(disabled);
+        verify(applier, never()).applyDualStackLanConfiguration(any());
+    }
+
+    @Test
+    void aRecreatedZoneReappliesAResolverWithTheSameAddressAndInterfaceName() throws IOException, KuraException {
+        givenNetworkProperties();
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        when(applier.supportsScopedResolvers()).thenReturn(true);
+        this.monitor = new DnsServerMonitor(service, mock(CommandExecutorService.class));
+        this.monitor.setNetworkProperties(this.networkProperties);
+        IPAddress address = IPAddress.parseHostAddress("fe80::53");
+        var first = new DnsResolver(address, "wan0", 12);
+        var next = new DnsResolver(address, "wan0", 13);
+        var lan = new NetworkPrefix(IPAddress.parseHostAddress("172.16.1.0"), (short) 24);
+        var established = new DualStackDnsConfiguration(Set.of(first), Set.of(lan));
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(first));
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).applyDualStackLanConfiguration(established);
+        when(applier.getDualStackLanConfiguration()).thenReturn(established);
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(next));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyDualStackLanConfiguration(new DualStackDnsConfiguration(Set.of(next), Set.of(lan)));
+
+        when(this.dns.readResolverEndpoints()).thenReturn(Set.of(new DnsResolver(address)));
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(applier).applyDualStackLanConfiguration(new DualStackDnsConfiguration(Set.of(), Set.of()));
+    }
+
+    @Test
+    void reconcilesOnlyNewlyObservedDelegationChangesAndPreservesStateOnReadFailure() throws Exception {
+        givenNetworkProperties(false);
+        var properties = this.networkProperties.getProperties();
+        properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledLAN");
+        properties.put("net.interface.eth0.config.ip6.address.method", "netIPv6MethodShared");
+        properties.put("net.interface.eth0.config.ip6.dnsProxy.enabled", true);
+        DnsServerService service = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var applier = (DnsServerConfigurationApplier) service;
+        when(applier.supportsDualStackLan()).thenReturn(true);
+        NMDbusConnector manager = mock(NMDbusConnector.class);
+        this.monitor = new DnsServerMonitor(mock(CommandExecutorService.class), () -> service, manager);
+        this.monitor.setNetworkProperties(this.networkProperties);
+        var upstream = DnsResolver.parse("192.0.2.10");
+        var oldPrefix = new NetworkPrefix(IPAddress.parseHostAddress("fd40:10::1"), (short) 64);
+        var newPrefix = new NetworkPrefix(IPAddress.parseHostAddress("fd40:20::1"), (short) 64);
+        var original = new DualStackDnsConfiguration(Set.of(upstream), Set.of(oldPrefix));
+        var changed = new DualStackDnsConfiguration(Set.of(upstream), Set.of(newPrefix));
+        when(manager.getActiveSharedIpv6Networks("eth0")).thenReturn(Set.of(oldPrefix), Set.of(oldPrefix))
+                .thenThrow(new IOException("delegation observation raced"))
+                .thenReturn(Set.of(newPrefix), Set.of());
+
+        whenDnsServerMonitorIsStarted();
+        verify(applier).applyDualStackLanConfiguration(original);
+        when(applier.getDualStackLanConfiguration()).thenReturn(original);
+        this.scheduledTasks.advance(Duration.ofSeconds(10));
+        verify(applier).applyDualStackLanConfiguration(original);
+
+        this.scheduledTasks.advance(Duration.ofSeconds(5));
+        verify(applier).applyDualStackLanConfiguration(changed);
+        when(applier.getDualStackLanConfiguration()).thenReturn(changed);
+        this.scheduledTasks.advance(Duration.ofSeconds(5));
+        verify(applier).applyDualStackLanConfiguration(new DualStackDnsConfiguration(Set.of(), Set.of()));
+    }
+
+    @Test
+    void followsLateProviderButDoesNotReplaceUnresolvedWriter() throws KuraException {
+        givenNetworkProperties();
+        var reference = new AtomicReference<DnsServerService>();
+        DnsServerService first = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        DnsServerService next = mock(DnsServerService.class,
+                withSettings().extraInterfaces(DnsServerConfigurationApplier.class));
+        var firstWriter = (DnsServerConfigurationApplier) first;
+        var nextWriter = (DnsServerConfigurationApplier) next;
+        this.monitor = new DnsServerMonitor(mock(CommandExecutorService.class), reference::get);
+        this.monitor.setNetworkProperties(this.networkProperties);
+
+        whenDnsServerMonitorIsStarted();
+        verifyNoInteractions(this.dns);
+        reference.set(first);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(firstWriter).applyLanConfiguration(any(), eq(true));
+
+        when(firstWriter.hasUnresolvedWrite()).thenReturn(true);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(firstWriter).confirmPendingDelivery();
+        verify(firstWriter).applyLanConfiguration(any(), eq(true));
+
+        reference.set(next);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verifyNoInteractions(next);
+
+        when(firstWriter.hasUnresolvedWrite()).thenReturn(false);
+        this.scheduledTasks.advance(Duration.ofMinutes(1));
+        verify(nextWriter).applyLanConfiguration(any(), eq(true));
     }
 
     @Test

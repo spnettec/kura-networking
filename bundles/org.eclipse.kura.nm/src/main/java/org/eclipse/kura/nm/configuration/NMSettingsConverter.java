@@ -316,10 +316,10 @@ public class NMSettingsConverter {
     private static void setWanPriority(Map<String, Variant<?>> settings, Integer value) {
         if (value == -1) {
             settings.put("route-metric", new Variant<>((long) -1));
-            settings.put("dns-priority", new Variant<>((long) 0));
+            settings.put("dns-priority", new Variant<>(0));
         } else if (value >= 0 && value < Integer.MAX_VALUE) {
             settings.put("route-metric", new Variant<>(value.longValue() + 1));
-            settings.put("dns-priority", new Variant<>(value.longValue() + 1));
+            settings.put("dns-priority", new Variant<>(value + 1));
         } else {
             logger.warn("WAN priority must be a positive integer or -1 to disable the feature. "
                     + "Ignoring route-metric and dns-priority settings.");
@@ -351,6 +351,15 @@ public class NMSettingsConverter {
         }
 
         KuraIp6ConfigurationMethod ip6ConfigMethod = getIp6ConfigMethod(props, deviceId);
+
+        if (ip6ConfigMethod == KuraIp6ConfigurationMethod.SHARED) {
+            if (ip6Status != KuraIpStatus.ENABLEDLAN) {
+                throw new IllegalArgumentException("Shared IPv6 requires a LAN interface");
+            }
+            settings.put(NM_SETTINGS_IPV6_METHOD, new Variant<>("shared"));
+            configureIp6Mtu(props, deviceId, nmVersion, settings);
+            return settings;
+        }
 
         if (ip6ConfigMethod.equals(KuraIp6ConfigurationMethod.AUTO)) {
             configureIp6MethodAuto(props, deviceId, settings);
@@ -623,16 +632,21 @@ public class NMSettingsConverter {
     public static Map<String, Variant<?>> buildPPPSettings(NetworkProperties props, String deviceId) {
         Map<String, Variant<?>> settings = new HashMap<>();
 
-        // The property is wrongly named in Kura's snapshot, it should be "net.interface.%s.config.lcpEchoInterval"
-        // we're keeping the typo for backward compatibility reasons.
+        // Retain the lpcEcho spelling used by existing Kura snapshots.
         Optional<Integer> lcpEchoInterval = props.getOpt(Integer.class, "net.interface.%s.config.lpcEchoInterval",
                 deviceId);
-        lcpEchoInterval.ifPresent(interval -> settings.put("lcp-echo-interval", new Variant<>(interval)));
-        // The property is wrongly named in Kura's snapshot, it should be "net.interface.%s.config.lcpEchoFailure"
-        // we're keeping the typo for backward compatibility reasons.
         Optional<Integer> lcpEchoFailure = props.getOpt(Integer.class, "net.interface.%s.config.lpcEchoFailure",
                 deviceId);
-        lcpEchoFailure.ifPresent(failure -> settings.put("lcp-echo-failure", new Variant<>(failure)));
+        int interval = lcpEchoInterval.orElse(0);
+        int failure = lcpEchoFailure.orElse(0);
+        if (interval < 0 || failure < 0) {
+            throw new IllegalArgumentException("PPP LCP echo settings must be non-negative");
+        }
+        if (failure > 0 && interval == 0) {
+            throw new IllegalArgumentException("PPP LCP echo failure requires a non-zero echo interval");
+        }
+        lcpEchoInterval.ifPresent(value -> settings.put("lcp-echo-interval", new Variant<>(new UInt32(value))));
+        lcpEchoFailure.ifPresent(value -> settings.put("lcp-echo-failure", new Variant<>(new UInt32(value))));
 
         Optional<String> authType = props.getOpt(String.class, "net.interface.%s.config.authType", deviceId);
         authType.ifPresent(authenticationType -> setAuthenticationType(authenticationType, settings));

@@ -19,7 +19,8 @@ import org.slf4j.LoggerFactory;
 public enum KuraIp6ConfigurationMethod {
 
     AUTO,
-    MANUAL;
+    MANUAL,
+    SHARED;
 
     private static final Logger logger = LoggerFactory.getLogger(KuraIp6ConfigurationMethod.class);
     
@@ -32,6 +33,8 @@ public enum KuraIp6ConfigurationMethod {
             return KuraIp6ConfigurationMethod.AUTO;
         case "netIPv6MethodManual":
             return KuraIp6ConfigurationMethod.MANUAL;
+        case "netIPv6MethodShared":
+            return KuraIp6ConfigurationMethod.SHARED;
         default:
             throw new IllegalArgumentException(String.format("Unsupported IPv6 configuration method: \"%s\"", status));
 

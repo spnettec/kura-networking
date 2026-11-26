@@ -12,6 +12,9 @@
  *******************************************************************************/
 package org.eclipse.kura.nm.configuration.monitor;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -19,12 +22,19 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.core.net.AbstractNetInterface;
 import org.eclipse.kura.core.net.NetworkConfiguration;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dns.DnsResolver;
+import org.eclipse.kura.linux.net.dns.DnsServerConfigurationApplier;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration.NetworkPrefix;
 import org.eclipse.kura.linux.net.dns.LinuxDns;
+import org.eclipse.kura.linux.net.dns.LinuxDnsServer;
 import org.eclipse.kura.linux.net.util.LinuxNetworkUtil;
 import org.eclipse.kura.net.IP4Address;
 import org.eclipse.kura.net.IP6Address;
@@ -39,7 +49,11 @@ import org.eclipse.kura.net.dhcp.DhcpServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfig;
 import org.eclipse.kura.net.dns.DnsServerConfigIP4;
 import org.eclipse.kura.net.dns.DnsServerService;
+import org.eclipse.kura.net.configuration.NetworkConfigurationServiceCommon;
+import org.eclipse.kura.nm.NMDbusConnector;
+import org.eclipse.kura.nm.NetworkOwnership;
 import org.eclipse.kura.nm.NetworkProperties;
+import org.freedesktop.dbus.exceptions.DBusException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -48,24 +62,34 @@ public class DnsServerMonitor {
     private static final Logger logger = LoggerFactory.getLogger(DnsServerMonitor.class);
 
     private static final long THREAD_INTERVAL = 60000;
+    private static final long DELEGATED_PREFIX_INTERVAL = 5000;
     private static final long THREAD_TERMINATION_TOUT = 60; // in seconds
+    private static final Set<String> LOCAL_RESOLVER_STUBS = Set.of("127.0.0.1", "127.0.0.53", "127.0.0.54");
     private Future<?> monitorTask;
     private ScheduledExecutorService executor;
 
-    private boolean enabled;
-    private NetworkConfiguration networkConfiguration;
-
     private final LinuxDns dnsUtil = LinuxDns.getInstance();
 
-    private final DnsServerService dnsServerService;
+    private final Supplier<DnsServerService> dnsServerProvider;
+    private final NMDbusConnector networkManager;
+    private DnsServerService previousDnsServer;
     private final CommandExecutorService executorService;
     private NetworkProperties networkProperties;
 
     private final LinuxNetworkUtil linuxNetworkUtil;
 
     public DnsServerMonitor(DnsServerService dnsServerService, CommandExecutorService executorService) {
+        this(executorService, () -> dnsServerService);
+    }
 
-        this.dnsServerService = dnsServerService;
+    public DnsServerMonitor(CommandExecutorService executorService, Supplier<DnsServerService> dnsServerProvider) {
+        this(executorService, dnsServerProvider, null);
+    }
+
+    public DnsServerMonitor(CommandExecutorService executorService, Supplier<DnsServerService> dnsServerProvider,
+            NMDbusConnector networkManager) {
+        this.dnsServerProvider = dnsServerProvider;
+        this.networkManager = networkManager;
         this.executorService = executorService;
 
         this.linuxNetworkUtil = new LinuxNetworkUtil(this.executorService);
@@ -83,8 +107,15 @@ public class DnsServerMonitor {
             return t;
         });
 
-        this.monitorTask = this.executor.scheduleWithFixedDelay(this::monitorDnsServerStatus, 0, THREAD_INTERVAL,
+        long interval = hasDelegatedDnsLan() ? DELEGATED_PREFIX_INTERVAL : THREAD_INTERVAL;
+        this.monitorTask = this.executor.scheduleWithFixedDelay(this::monitorDnsServerStatus, 0, interval,
                 TimeUnit.MILLISECONDS);
+    }
+
+    private boolean hasDelegatedDnsLan() {
+        return this.networkProperties != null && NetworkConfigurationServiceCommon
+                .getNetworkInterfaceNamesInConfig(this.networkProperties.getProperties()).stream()
+                .anyMatch(name -> isEnabledIpv6DnsLan(name) && ipv6AddressMethod(name).equals("netIPv6MethodShared"));
     }
 
     public void stop() {
@@ -114,33 +145,131 @@ public class DnsServerMonitor {
     }
 
     private void monitorDnsServerStatus() {
-
-        logger.debug("DnsMonitor task start");
-
-        try {
-            this.networkConfiguration = new NetworkConfiguration(this.networkProperties.getProperties());
-        } catch (Exception e) {
-            logger.error("Could not get initial network configuration", e);
-        }
-
-        this.enabled = false;
-
-        Set<IPAddress> systemDnsServers = this.dnsUtil.getDnServers();
-
-        Set<IP4Address> forwarders = getForwarders(systemDnsServers);
-        Set<NetworkPair<IP4Address>> allowedNetworks = getAllowedNetworks();
-
-        manageDnsProxies(forwarders, allowedNetworks);
-        logger.debug("DnsMonitor task stop");
-
+        NetworkOwnership.runLegacy(this::monitorDnsServerStatusLegacy);
     }
 
-    private Set<NetworkPair<IP4Address>> getAllowedNetworks() {
+    private void monitorDnsServerStatusLegacy() {
+        DnsServerService dnsServer = this.dnsServerProvider.get();
+        if (this.networkProperties == null || dnsServer == null) {
+            return;
+        }
+        if (dnsServer != this.previousDnsServer
+                && this.previousDnsServer instanceof DnsServerConfigurationApplier previous
+                && previous.hasUnresolvedWrite()) {
+            return;
+        }
+        this.previousDnsServer = dnsServer;
+
+        try {
+            if (dnsServer instanceof DnsServerConfigurationApplier applier && applier.hasUnresolvedWrite()) {
+                applier.confirmPendingDelivery();
+                if (applier.hasUnresolvedWrite()) {
+                    return;
+                }
+            }
+            NetworkConfiguration networkConfiguration = new NetworkConfiguration(this.networkProperties.getProperties());
+            Set<NetworkPair<IP4Address>> allowedNetworks = getAllowedNetworks(networkConfiguration);
+            if (dnsServer instanceof DnsServerConfigurationApplier applier
+                    && applier.supportsDualStackLan()) {
+                manageDualStackDnsProxy(networkConfiguration, allowedNetworks, applier);
+            } else {
+                boolean localStubSupported = dnsServer instanceof DnsServerConfigurationApplier applier
+                        && applier.supportsLanListener();
+                Set<IP4Address> forwarders = allowedNetworks.isEmpty() ? Set.of()
+                        : getEffectiveResolvers(localStubSupported).stream().map(DnsResolver::address)
+                                .filter(IP4Address.class::isInstance)
+                                .map(IP4Address.class::cast).collect(Collectors.toUnmodifiableSet());
+                manageDnsProxies(dnsServer, forwarders, allowedNetworks);
+            }
+        } catch (IOException | KuraException | DBusException | RuntimeException e) {
+            logger.warn("Could not reconcile the LAN DNS proxy", e);
+        }
+    }
+
+    private void manageDualStackDnsProxy(NetworkConfiguration networkConfiguration,
+            Set<NetworkPair<IP4Address>> allowedIpv4, DnsServerConfigurationApplier applier)
+            throws IOException, KuraException, DBusException {
+        Set<NetworkPrefix> networks = new HashSet<>();
+        for (NetworkPair<IP4Address> prefix : allowedIpv4) {
+            networks.add(new NetworkPrefix(prefix.getIpAddress(), prefix.getPrefix()));
+        }
+        for (var config : networkConfiguration.getNetInterfaceConfigs()) {
+            addIpv6DnsLan(config, networks);
+        }
+        Set<DnsResolver> forwarders = new HashSet<>();
+        if (!networks.isEmpty()) {
+            boolean scoped = applier.supportsScopedResolvers();
+            for (DnsResolver resolver : getEffectiveResolvers(applier.supportsLanListener())) {
+                if (canForward(resolver, scoped) && !isLocalListener(resolver.address(), networks)) {
+                    forwarders.add(resolver);
+                }
+            }
+        }
+        var desired = new DualStackDnsConfiguration(forwarders, forwarders.isEmpty() ? Set.of() : networks);
+        var current = applier.getDualStackLanConfiguration();
+        if (!desired.equals(current) && (current != null || !applier.restoreDualStackLanConfiguration(desired))) {
+            applier.applyDualStackLanConfiguration(desired);
+        }
+    }
+
+    private boolean isLocalListener(IPAddress address, Set<NetworkPrefix> networks) throws IOException {
+        // LAN-only BIND excludes loopback, including the system's split-DNS stub.
+        return !address.isLoopbackAddress() && networks.stream().anyMatch(prefix -> prefix.contains(address))
+                && NetworkInterface.getByInetAddress(InetAddress.getByAddress(address.getAddress())) != null;
+    }
+
+    private boolean canForward(DnsResolver resolver, boolean scoped) {
+        IPAddress address = resolver.address();
+        if (address instanceof IP6Address && address.isLinkLocalAddress()) {
+            return scoped && resolver.hasZone();
+        }
+        return !address.isAnyLocalAddress() && !address.isMulticastAddress();
+    }
+
+    private boolean isEnabledIpv6DnsLan(String name) {
+        return this.networkProperties.getOpt(Boolean.class, "net.interface.%s.config.ip6.dnsProxy.enabled", name)
+                .orElse(false)
+                && this.networkProperties.getOpt(String.class, "net.interface.%s.config.ip6.status", name)
+                        .filter(NetInterfaceStatus.netIPv6StatusEnabledLAN.name()::equals).isPresent();
+    }
+
+    private String ipv6AddressMethod(String name) {
+        return this.networkProperties.getOpt(String.class, "net.interface.%s.config.ip6.address.method", name)
+                .orElse("");
+    }
+
+    private void addIpv6DnsLan(NetInterfaceConfig<?> config, Set<NetworkPrefix> networks)
+            throws IOException, DBusException {
+        String name = config.getName();
+        if (!(isSupportedInterfaceType(config) || config.getType() == NetInterfaceType.VLAN)
+                || !isEnabledIpv6DnsLan(name)) {
+            return;
+        }
+        String method = ipv6AddressMethod(name);
+        if (method.equals("netIPv6MethodShared")) {
+            if (this.networkManager == null) {
+                throw new IOException("NetworkManager unavailable while observing the shared IPv6 LAN");
+            }
+            networks.addAll(this.networkManager.getActiveSharedIpv6Networks(name));
+            return;
+        }
+        if (!method.equals("netIPv6MethodManual")) {
+            return;
+        }
+        String address = this.networkProperties.get(String.class, "net.interface.%s.config.ip6.address", name);
+        short length = this.networkProperties.get(Short.class, "net.interface.%s.config.ip6.prefix", name);
+        if (!(IPAddress.parseHostAddress(address) instanceof IP6Address ipv6)) {
+            throw new IOException("Invalid IPv6 DNS listener address for " + name);
+        }
+        networks.add(new NetworkPrefix(ipv6, length));
+    }
+
+    private Set<NetworkPair<IP4Address>> getAllowedNetworks(NetworkConfiguration networkConfiguration) {
 
         Set<NetworkPair<IP4Address>> allowedNetworks = new HashSet<>();
 
-        if (this.networkConfiguration != null && this.networkConfiguration.getNetInterfaceConfigs() != null) {
-            List<NetInterfaceConfig<? extends NetInterfaceAddressConfig>> netInterfaceConfigs = this.networkConfiguration
+        if (networkConfiguration.getNetInterfaceConfigs() != null) {
+            List<NetInterfaceConfig<? extends NetInterfaceAddressConfig>> netInterfaceConfigs = networkConfiguration
                     .getNetInterfaceConfigs();
 
             for (NetInterfaceConfig<? extends NetInterfaceAddressConfig> netInterfaceConfig : netInterfaceConfigs) {
@@ -173,15 +302,8 @@ public class DnsServerMonitor {
             short prefix = dhcpServerConfig.getPrefix();
 
             logger.debug("Found an allowed network: {}/{}", routerAddress, prefix);
-            this.enabled = true;
-
-            // this is an 'allowed network'
-            allowedNetworks.add(toNetworkPair(routerAddress, prefix));
+            allowedNetworks.add(LinuxDnsServer.canonicalNetwork(new NetworkPair<>((IP4Address) routerAddress, prefix)));
         }
-    }
-
-    private NetworkPair<IP4Address> toNetworkPair(IPAddress routerAddress, short prefix) {
-        return new NetworkPair<>((IP4Address) routerAddress, prefix);
     }
 
     private boolean isSupportedInterfaceType(
@@ -201,33 +323,33 @@ public class DnsServerMonitor {
                 && dhcpServerConfig.isPassDns();
     }
 
-    private Set<IP4Address> getForwarders(Set<IPAddress> dnsServers) {
-        Set<IP4Address> forwarders = new HashSet<>();
-
-        if (dnsServers != null && !dnsServers.isEmpty()) {
-            for (IPAddress dnsServerTmp : dnsServers) {
-                if (dnsServerTmp instanceof IP4Address) {
-                    logger.debug("Found DNS Server: {}", dnsServerTmp.getHostAddress());
-                    forwarders.add((IP4Address) dnsServerTmp);
-                } else {
-                    logger.debug("Skipping DNS Server: {} IPv6 addresses not supported", dnsServerTmp.getHostAddress());
-                }
+    private Set<DnsResolver> getEffectiveResolvers(boolean localStubSupported) throws IOException {
+        Set<DnsResolver> dnsServers = this.dnsUtil.readResolverEndpoints();
+        var loopback = dnsServers.stream().filter(resolver -> resolver.address().isLoopbackAddress()).toList();
+        if (!loopback.isEmpty()) {
+            if (loopback.size() == 1 && loopback.getFirst().address() instanceof IP4Address stub
+                    && LOCAL_RESOLVER_STUBS.contains(stub.getHostAddress())
+                    && localStubSupported) {
+                // The OS stub selects the upstream by domain and link.
+                return Set.of(loopback.getFirst());
             }
+            logger.debug("The effective DNS stub cannot be used by the installed DNS proxy");
+            return Set.of();
         }
-
-        return forwarders;
+        return dnsServers;
     }
 
-    private void manageDnsProxies(Set<IP4Address> forwarders, Set<NetworkPair<IP4Address>> allowedNetworks) {
+    private void manageDnsProxies(DnsServerService dnsServer, Set<IP4Address> forwarders,
+            Set<NetworkPair<IP4Address>> allowedNetworks) {
 
-        DnsServerConfig currentDnsServerConfig = this.dnsServerService.getConfig();
+        DnsServerConfig currentDnsServerConfig = dnsServer.getConfig();
         DnsServerConfigIP4 newDnsServerConfig = new DnsServerConfigIP4(forwarders, allowedNetworks);
 
         if (currentDnsServerConfig == null || !currentDnsServerConfig.equals(newDnsServerConfig)) {
             logger.debug("DNS server config has changed - updating from {} to {}", currentDnsServerConfig,
                     newDnsServerConfig);
 
-            reconfigureDNSProxy(newDnsServerConfig);
+            reconfigureDNSProxy(dnsServer, newDnsServerConfig);
         }
 
     }
@@ -240,19 +362,25 @@ public class DnsServerMonitor {
         return this.linuxNetworkUtil.hasAddress("ppp" + pppNo);
     }
 
-    protected void reconfigureDNSProxy(DnsServerConfigIP4 dnsServerConfigIP4) {
+    private void reconfigureDNSProxy(DnsServerService dnsServer, DnsServerConfigIP4 dnsServerConfigIP4) {
         try {
+            boolean enabled = !dnsServerConfigIP4.getForwarders().isEmpty()
+                    && !dnsServerConfigIP4.getAllowedNetworks().isEmpty();
 
+            if (dnsServer instanceof DnsServerConfigurationApplier applier) {
+                applier.applyLanConfiguration(dnsServerConfigIP4, enabled);
+                return;
+            }
             logger.debug("Disabling DNS proxy");
-            this.dnsServerService.stop();
+            dnsServer.stop();
 
             logger.debug("Writing config");
-            this.dnsServerService.setConfig(dnsServerConfigIP4);
+            dnsServer.setConfig(dnsServerConfigIP4);
 
-            if (this.enabled) {
+            if (enabled) {
                 sleep(500);
                 logger.debug("Starting DNS proxy");
-                this.dnsServerService.start();
+                dnsServer.start();
             } else {
                 logger.debug("DNS proxy not enabled");
             }

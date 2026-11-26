@@ -15,7 +15,13 @@ package org.eclipse.kura.nm;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.io.IOException;
+import java.net.NetworkInterface;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -31,7 +37,10 @@ import java.util.concurrent.TimeoutException;
 
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.executor.CommandExecutorService;
+import org.eclipse.kura.linux.net.dns.DualStackDnsConfiguration.NetworkPrefix;
 import org.eclipse.kura.linux.net.util.IwCapabilityTool;
+import org.eclipse.kura.net.IP6Address;
+import org.eclipse.kura.net.IPAddress;
 import org.eclipse.kura.net.status.NetworkInterfaceStatus;
 import org.eclipse.kura.net.wifi.WifiChannel;
 import org.eclipse.kura.net.wifi.WifiMode;
@@ -58,6 +67,7 @@ import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder;
 import org.freedesktop.dbus.exceptions.DBusException;
 import org.freedesktop.dbus.exceptions.DBusExecutionException;
 import org.freedesktop.dbus.interfaces.Properties;
+import org.freedesktop.dbus.types.UInt32;
 import org.freedesktop.dbus.types.Variant;
 import org.freedesktop.modemmanager1.Modem;
 import org.freedesktop.modemmanager1.modem.Location;
@@ -75,6 +85,7 @@ public class NMDbusConnector {
     private static final Logger logger = LoggerFactory.getLogger(NMDbusConnector.class);
 
     private static final String NM_BUS_NAME = "org.freedesktop.NetworkManager";
+    private static final String NM_BUS_PATH = "/org/freedesktop/NetworkManager";
     private static final String NM_DEVICE_BUS_NAME = "org.freedesktop.NetworkManager.Device";
     private static final String NM_DEVICE_WIRELESS_BUS_NAME = "org.freedesktop.NetworkManager.Device.Wireless";
     private static final String NM_DEVICE_VLAN_BUS_NAME = "org.freedesktop.NetworkManager.Device.Vlan";
@@ -83,6 +94,8 @@ public class NMDbusConnector {
     private static final String NM_DEVICE_PROPERTY_INTERFACE = "Interface";
     private static final String NM_DEVICE_PROPERTY_IP4CONFIG = "Ip4Config";
     private static final String NM_DEVICE_PROPERTY_IP6CONFIG = "Ip6Config";
+    private static final String NM_IP6_CONFIG_BUS_NAME = "org.freedesktop.NetworkManager.IP6Config";
+    private static final Path KERNEL_IPV6_ADDRESSES = Path.of("/proc/net/if_inet6");
 
     private static final List<NMDeviceType> CONFIGURATION_SUPPORTED_DEVICE_TYPES = Arrays.asList(
             NMDeviceType.NM_DEVICE_TYPE_VETH, NMDeviceType.NM_DEVICE_TYPE_ETHERNET, NMDeviceType.NM_DEVICE_TYPE_WIFI,
@@ -102,7 +115,8 @@ public class NMDbusConnector {
     private final DBusConnection dbusConnection;
     private final NetworkManagerDbusWrapper networkManager;
     private final ModemManagerDbusWrapper modemManager;
-    private final WpaSupplicantDbusWrapper wpaSupplicant;
+    private final ModemResetClient modemControl;
+    private final NetworkManagerWirelessScan wirelessScan;
     private Optional<SystemService> optionalSystemService = Optional.empty();
 
     private Map<String, Object> cachedConfiguration = null;
@@ -115,15 +129,19 @@ public class NMDbusConnector {
     private final ExecutorService executorService = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
     private CompletableFuture<Void> configurationTask;
 
-    private NMDbusConnector(DBusConnection dbusConnection) throws DBusException {
+    NMDbusConnector(DBusConnection dbusConnection, ModemResetClient modemControl) throws DBusException {
         this.dbusConnection = Objects.requireNonNull(dbusConnection);
         this.networkManager = new NetworkManagerDbusWrapper(this.dbusConnection);
         this.modemManager = new ModemManagerDbusWrapper(this.dbusConnection);
-        this.wpaSupplicant = new WpaSupplicantDbusWrapper(this.dbusConnection);
+        this.modemControl = modemControl;
+        this.wirelessScan = new NetworkManagerWirelessScan(this.dbusConnection);
         this.modemTaskManager = new ModemTaskManager(this.dbusConnection);
     }
 
     public static synchronized NMDbusConnector getInstance() throws DBusException {
+        if (instance != null) {
+            return instance;
+        }
         return getInstance(DBusConnectionBuilder.forSystemBus().receivingThreadConfig().withSignalThreadCount(4)
                 .withMethodCallThreadCount(4).withMethodReturnThreadCount(4).connectionConfig().withShared(false)
                 .build());
@@ -131,7 +149,7 @@ public class NMDbusConnector {
 
     public static synchronized NMDbusConnector getInstance(DBusConnection dbusConnection) throws DBusException {
         if (Objects.isNull(instance)) {
-            instance = new NMDbusConnector(dbusConnection);
+            instance = new NMDbusConnector(dbusConnection, new ModemResetClient());
         }
 
         return instance;
@@ -204,6 +222,175 @@ public class NMDbusConnector {
         return "";
     }
 
+    /**
+     * Resolve configured modem IDs to their observed IPv4 data interfaces.
+     * An absent modem or a connection without IPv4 contributes no NAT endpoint.
+     */
+    public Map<String, String> getActiveIpv4ModemInterfaces(Set<String> identifiers) throws DBusException {
+        String nmOwner = this.dbusConnection.getDBusOwnerName(NM_BUS_NAME);
+        Map<String, String> interfaces = new HashMap<>();
+        for (Device device : this.networkManager.getAllDevices()) {
+            String path = device.getObjectPath();
+            Properties properties = this.dbusConnection.getRemoteObject(nmOwner, path, Properties.class);
+            Map<String, Variant<?>> snapshot = properties.GetAll(NM_DEVICE_BUS_NAME);
+            if (NMDeviceType.fromUInt32(requiredProperty(snapshot, "DeviceType", UInt32.class))
+                    != NMDeviceType.NM_DEVICE_TYPE_MODEM
+                    || NMDeviceState.fromUInt32(requiredProperty(snapshot, "State", UInt32.class))
+                            != NMDeviceState.NM_DEVICE_STATE_ACTIVATED) {
+                continue;
+            }
+            DBusPath ipv4 = requiredProperty(snapshot, "Ip4Config", DBusPath.class);
+            DBusPath active = requiredProperty(snapshot, "ActiveConnection", DBusPath.class);
+            if ("/".equals(ipv4.getPath()) || "/".equals(active.getPath())) {
+                continue;
+            }
+
+            String modem = requiredProperty(snapshot, "Udi", String.class);
+            if (!modem.matches("/org/freedesktop/ModemManager1/Modem/[0-9]+")) {
+                throw new DBusException("Activated NetworkManager modem lacks a valid ModemManager object");
+            }
+            String modemOwner = this.dbusConnection.getDBusOwnerName("org.freedesktop.ModemManager1");
+            String id;
+            try {
+                id = this.modemManager.getHardwareSysfsPath(Optional.of(modem));
+            } catch (IllegalStateException unavailable) {
+                throw new DBusException("Could not identify the active modem " + modem);
+            }
+            if (!modemOwner.equals(this.dbusConnection.getDBusOwnerName("org.freedesktop.ModemManager1"))) {
+                throw new DBusException("ModemManager changed while observing NAT interfaces");
+            }
+            if (!identifiers.contains(id)) {
+                continue;
+            }
+
+            if (!ipv4.getPath().matches("/org/freedesktop/NetworkManager/IP4Config/[0-9]+")) {
+                throw new DBusException("Invalid NetworkManager IPv4 configuration for " + id);
+            }
+            Properties ipProperties = this.dbusConnection.getRemoteObject(nmOwner, ipv4.getPath(), Properties.class);
+            Object addressData = ipProperties.Get("org.freedesktop.NetworkManager.IP4Config", "AddressData");
+            if (!(addressData instanceof List<?> addresses)) {
+                throw new DBusException("Could not read IPv4 addresses for " + id);
+            }
+            String name = requiredProperty(snapshot, "IpInterface", String.class);
+            if (addresses.isEmpty() || name.isEmpty()) {
+                continue;
+            }
+            if (!name.matches("[A-Za-z0-9_.:-]{1,15}")) {
+                throw new DBusException("Unsupported NetworkManager data interface for " + id);
+            }
+            var current = properties.GetAll(NM_DEVICE_BUS_NAME);
+            for (String field : List.of("DeviceType", "State", "Udi", "IpInterface", "Ip4Config", "ActiveConnection")) {
+                if (!Objects.equals(snapshot.get(field), current.get(field))) {
+                    throw new DBusException("NetworkManager data link changed while observing " + id);
+                }
+            }
+            if (interfaces.containsValue(name) || interfaces.putIfAbsent(id, name) != null) {
+                throw new DBusException("Ambiguous NetworkManager modem association for " + id);
+            }
+        }
+        if (!nmOwner.equals(this.dbusConnection.getDBusOwnerName(NM_BUS_NAME))) {
+            throw new DBusException("NetworkManager changed while observing NAT interfaces");
+        }
+        return Map.copyOf(interfaces);
+    }
+
+    private static <T> T requiredProperty(Map<String, Variant<?>> properties, String key, Class<T> type)
+            throws DBusException {
+        Variant<?> value = properties.get(key);
+        if (value == null || !type.isInstance(value.getValue())) {
+            throw new DBusException("Missing or invalid NetworkManager property " + key);
+        }
+        return type.cast(value.getValue());
+    }
+
+    public Set<NetworkPrefix> getActiveSharedIpv6Networks(String name) throws DBusException, IOException {
+        String owner = this.dbusConnection.getDBusOwnerName(NM_BUS_NAME);
+        NetworkManager manager = this.dbusConnection.getRemoteObject(owner, NM_BUS_PATH, NetworkManager.class);
+        for (DBusPath devicePath : manager.GetAllDevices()) {
+            Properties deviceProperties = this.dbusConnection.getRemoteObject(owner, devicePath.getPath(),
+                    Properties.class);
+            Map<String, Variant<?>> initial = deviceProperties.GetAll(NM_DEVICE_BUS_NAME);
+            if (!name.equals(requiredProperty(initial, "Interface", String.class))) {
+                continue;
+            }
+            Set<NetworkPrefix> result = readSharedNetworks(owner, devicePath, deviceProperties, initial, name);
+            if (!owner.equals(this.dbusConnection.getDBusOwnerName(NM_BUS_NAME))) {
+                throw new DBusException("NetworkManager changed while observing delegated IPv6 networks");
+            }
+            return result;
+        }
+        if (!owner.equals(this.dbusConnection.getDBusOwnerName(NM_BUS_NAME))) {
+            throw new DBusException("NetworkManager changed while observing delegated IPv6 networks");
+        }
+        return Set.of();
+    }
+
+    private Set<NetworkPrefix> readSharedNetworks(String owner, DBusPath path, Properties properties,
+            Map<String, Variant<?>> initial, String name) throws DBusException, IOException {
+        if (NMDeviceState.fromUInt32(requiredProperty(initial, "State", UInt32.class))
+                != NMDeviceState.NM_DEVICE_STATE_ACTIVATED) {
+            return Set.of();
+        }
+        DBusPath config = requiredProperty(initial, "Ip6Config", DBusPath.class);
+        if ("/".equals(config.getPath())) {
+            return Set.of();
+        }
+        if (!name.equals(requiredProperty(initial, "IpInterface", String.class))
+                || !config.getPath().matches("/org/freedesktop/NetworkManager/IP6Config/[0-9]+")) {
+            throw new DBusException("Invalid active IPv6 LAN association");
+        }
+        Device device = this.dbusConnection.getRemoteObject(owner, path.getPath(), Device.class);
+        var applied = device.GetAppliedConnection(new UInt32(0));
+        var ipv6 = applied.getConnection().getOrDefault("ipv6", Map.of());
+        var connection = applied.getConnection().getOrDefault("connection", Map.of());
+        if (!"shared".equals(requiredProperty(ipv6, "method", String.class))
+                || !("kura-" + name + "-connection").equals(requiredProperty(connection, "id", String.class))) {
+            return Set.of();
+        }
+
+        Properties ipv6Properties = this.dbusConnection.getRemoteObject(owner, config.getPath(), Properties.class);
+        Set<IP6Address> addresses = readSharedAddresses(ipv6Properties);
+        NetworkInterface nic = NetworkInterface.getByName(name);
+        if (nic == null) {
+            throw new IOException("Active IPv6 LAN disappeared while observing delegated prefixes");
+        }
+        Set<NetworkPrefix> result = DelegatedIpv6Networks.preferred(name, nic.getIndex(), addresses,
+                Files.readAllLines(KERNEL_IPV6_ADDRESSES));
+        NetworkInterface currentNic = NetworkInterface.getByName(name);
+        var current = properties.GetAll(NM_DEVICE_BUS_NAME);
+        for (String field : List.of("Interface", "IpInterface", "State", "Ip6Config", "ActiveConnection")) {
+            if (!Objects.equals(initial.get(field), current.get(field))) {
+                throw new DBusException("IPv6 LAN changed while observing delegated prefixes");
+            }
+        }
+        if (currentNic == null || currentNic.getIndex() != nic.getIndex()
+                || !Objects.equals(applied.getVersionId(), device.GetAppliedConnection(new UInt32(0)).getVersionId())
+                || !addresses.equals(readSharedAddresses(ipv6Properties))) {
+            throw new DBusException("IPv6 LAN changed while observing delegated prefixes");
+        }
+        return result;
+    }
+
+    private static Set<IP6Address> readSharedAddresses(Properties ip6Properties) throws DBusException, IOException {
+        Object raw = ip6Properties.Get(NM_IP6_CONFIG_BUS_NAME, "AddressData");
+        if (!(raw instanceof List<?> addressData)) {
+            throw new DBusException("Could not observe NetworkManager's IPv6 addresses");
+        }
+        Set<IP6Address> addresses = new HashSet<>();
+        for (Object value : addressData) {
+            if (!(value instanceof Map<?, ?> address)
+                    || !(address.get("address") instanceof Variant<?> text) || !(text.getValue() instanceof String host)
+                    || !(address.get("prefix") instanceof Variant<?> length) || !(length.getValue() instanceof UInt32 bits)
+                    || !(IPAddress.parseHostAddress(host) instanceof IP6Address ip)) {
+                throw new DBusException("Invalid NetworkManager IPv6 address");
+            }
+            if (DelegatedIpv6Networks.isSharedRouterAddress(ip, bits.intValue())) {
+                addresses.add(ip);
+            }
+        }
+        return addresses;
+    }
+
     private Optional<Device> getNetworkManagerDeviceByInterfaceId(String interfaceId) throws DBusException {
         for (Device nmDevice : this.networkManager.getAllDevices()) {
             String deviceInterfaceId = getInterfaceIdByDBusPath(nmDevice.getObjectPath());
@@ -223,6 +410,20 @@ public class NMDbusConnector {
             Properties deviceProperties = this.dbusConnection.getRemoteObject(NM_BUS_NAME, dbusPath, Properties.class);
             return deviceProperties.Get(NM_DEVICE_BUS_NAME, NM_DEVICE_PROPERTY_INTERFACE);
         }
+    }
+
+    public boolean refreshWifiScan(String interfaceName) throws DBusException {
+        for (Device device : this.networkManager.getAllDevices()) {
+            String path = device.getObjectPath();
+            if (this.networkManager.getDeviceType(path) == NMDeviceType.NM_DEVICE_TYPE_WIFI) {
+                Properties properties = this.dbusConnection.getRemoteObject(NM_BUS_NAME, path, Properties.class);
+                if (interfaceName.equals(properties.Get(NM_DEVICE_BUS_NAME, NM_DEVICE_PROPERTY_INTERFACE))) {
+                    this.wirelessScan.refresh(interfaceName, path, MAX_SCAN_TIME_SECONDS);
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public NetworkInterfaceStatus getInterfaceStatus(String interfaceId, boolean recompute,
@@ -294,7 +495,7 @@ public class NMDbusConnector {
                 break;
             case NM_DEVICE_TYPE_WIFI:
                 if (recompute) {
-                    wpaSupplicant.syncScan(interfaceId, MAX_SCAN_TIME_SECONDS);
+                    this.wirelessScan.refresh(interfaceId, device.get().getObjectPath(), MAX_SCAN_TIME_SECONDS);
                 }
 
                 networkInterfaceStatus = createWirelessStatus(interfaceId, commandExecutorService, device.get(),
@@ -376,6 +577,9 @@ public class NMDbusConnector {
     }
 
     public synchronized void apply(Map<String, Object> networkConfiguration) throws DBusException {
+        try(var lease=NetworkOwnership.enterLegacy()){applyLegacy(networkConfiguration);}
+    }
+    private synchronized void applyLegacy(Map<String, Object> networkConfiguration) throws DBusException {
         logger.debug("Apply networkConfiguration");
         try {
             configurationEnforcementDisable();
@@ -389,6 +593,9 @@ public class NMDbusConnector {
     }
 
     public synchronized void apply() throws DBusException {
+        try(var lease=NetworkOwnership.enterLegacy()){applyLegacy();}
+    }
+    private synchronized void applyLegacy() throws DBusException {
         logger.debug("Apply cached networkConfiguration");
         if (Objects.isNull(this.cachedConfiguration)) {
             logger.warn("No cached network configuration found.");
@@ -404,6 +611,9 @@ public class NMDbusConnector {
     }
 
     public synchronized void apply(String deviceId) throws DBusException {
+        try(var lease=NetworkOwnership.enterLegacy()){applyLegacy(deviceId);}
+    }
+    private synchronized void applyLegacy(String deviceId) throws DBusException {
         logger.debug("Apply cached networkConfiguration for device {}", deviceId);
         if (Objects.isNull(deviceId) || deviceId.isEmpty()) {
             throw new IllegalArgumentException("DeviceId cannot be null or empty.");
@@ -530,8 +740,7 @@ public class NMDbusConnector {
                     deviceId);
             Optional<String> gpsModeString = properties.getOpt(String.class, "net.interface.%s.config.gpsMode",
                     deviceId);
-            Optional<String> mmDbusPath = this.networkManager.getModemManagerDbusPath(device.get().getObjectPath());
-            this.modemManager.setGPS(mmDbusPath, enableGPS, gpsModeString);
+            configureModemLocation(device.get(), deviceId, enableGPS.orElse(false), gpsModeString);
         }
 
     }
@@ -706,8 +915,7 @@ public class NMDbusConnector {
         disable(optDevice, deviceId);
 
         if (deviceType == NMDeviceType.NM_DEVICE_TYPE_MODEM) {
-            Optional<String> mmDbusPath = this.networkManager.getModemManagerDbusPath(device.getObjectPath());
-            this.modemManager.setGPS(mmDbusPath, Optional.of(false), Optional.empty());
+            configureModemLocation(device, deviceId, false, Optional.empty());
         }
     }
 
@@ -731,7 +939,10 @@ public class NMDbusConnector {
         }
     }
 
-    public void disconnect(Optional<Device> optDevice, String deviceId) throws DBusException {
+    public synchronized void disconnect(Optional<Device> optDevice, String deviceId) throws DBusException {
+        try(var lease=NetworkOwnership.enterLegacy()){disconnectLegacy(optDevice,deviceId);}
+    }
+    private void disconnectLegacy(Optional<Device> optDevice, String deviceId) throws DBusException {
         if (!optDevice.isPresent()) {
             logger.warn("Can't disable missing device {}", deviceId);
             return;
@@ -748,6 +959,7 @@ public class NMDbusConnector {
     }
 
     private void configurationEnforcementEnable() throws DBusException {
+        if(NetworkOwnership.isAgentOwned()){return;}
         if (Objects.isNull(this.configurationEnforcementHandler)) {
             this.configurationEnforcementHandler = new NMConfigurationEnforcementHandler(this);
         }
@@ -831,6 +1043,20 @@ public class NMDbusConnector {
     public boolean isConnectionActivated(Device device) throws DBusException {
         NMDeviceState deviceState = this.networkManager.getDeviceState(device);
         return NMDeviceState.NM_DEVICE_STATE_ACTIVATED.equals(deviceState);
+    }
+
+    void configureModemLocation(Device device, String deviceId, boolean enabled, Optional<String> mode)
+            throws DBusException {
+        if (getNMModemPath(device).isEmpty()) {
+            logger.warn("Cannot retrieve MM.Modem from NM.Modem. Skipping GPS configuration.");
+            return;
+        }
+        var desired = mode.map(KuraModemGPSMode::fromString).orElse(KuraModemGPSMode.KURA_MODEM_GPS_MODE_UNMANAGED);
+        this.modemControl.configureLocation(device.getObjectPath(), deviceId, enabled, desired);
+    }
+
+    void resetModem(Device device, String deviceId) throws DBusException {
+        this.modemControl.reset(device.getObjectPath(), deviceId);
     }
 
     public Optional<Modem> getModem(Device device) throws DBusException {

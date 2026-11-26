@@ -21,6 +21,8 @@ import org.eclipse.kura.net.firewall.RuleType;
  *
  */
 public class PortForwardRule {
+    /** Exact existing runtime value for the local immutable model observer. */
+    int originalDestinationPrefix() { return this.addressMask; }
 
     // required
     private String inboundIface;

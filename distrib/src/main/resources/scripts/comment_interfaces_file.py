@@ -14,8 +14,10 @@
 import shutil
 import logging
 import sys
+from pathlib import Path
 
-sys.path.append("/opt/eclipse/kura/.data")
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from os.path import exists
 from network_tools import get_eth_wlan_interfaces_names

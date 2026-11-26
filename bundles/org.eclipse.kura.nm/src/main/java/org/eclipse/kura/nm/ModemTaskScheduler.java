@@ -22,7 +22,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.freedesktop.dbus.exceptions.DBusException;
 import org.freedesktop.dbus.exceptions.DBusExecutionException;
-import org.freedesktop.modemmanager1.Modem;
 import org.freedesktop.networkmanager.Device;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,7 +76,8 @@ public class ModemTaskScheduler {
         this.connectionHandler = this.scheduler.schedule(() -> tryConnection(1), 0, TimeUnit.SECONDS);
     }
 
-    private void tryConnection(int attemptNumber) {
+    private void tryConnection(int attemptNumber) {NetworkOwnership.runLegacy(()->tryConnectionLegacy(attemptNumber));}
+    private void tryConnectionLegacy(int attemptNumber) {
         try {
             logger.debug("Connection attempt {} for modem {} with path {} ...", attemptNumber, this.deviceId,
                     this.device.getObjectPath());
@@ -122,23 +122,20 @@ public class ModemTaskScheduler {
         this.resetHandler = this.scheduler.schedule(this::resetModem, this.resetDelayMinutes, TimeUnit.MINUTES);
     }
 
-    private void resetModem() {
+    private void resetModem() {NetworkOwnership.runLegacy(this::resetModemLegacy);}
+    private void resetModemLegacy() {
         try {
             if (!isModemConnectedAndConnectionActivated()) {
                 if (this.connectionHandler != null) {
                     this.connectionHandler.cancel(true);
                 }
                 this.isConnectionScheduled.set(false);
-                Optional<Modem> modem = Optional.empty();
                 if (this.nmDbusConnector.isPresent()) {
-                    modem = this.nmDbusConnector.get().getModem(device);
-                } else {
-                    logger.warn("Could get modem since the NMDbusConnector is not available.");
-                }
-                if (modem.isPresent()) {
-                    modem.get().Reset();
+                    this.nmDbusConnector.get().resetModem(this.device, this.deviceId);
                     logger.info("Modem reset successful for modem {} with path {}", this.deviceId,
                             this.device.getObjectPath());
+                } else {
+                    logger.warn("Cannot reset modem because the NMDbusConnector is not available.");
                 }
             }
         } catch (DBusException | DBusExecutionException e) {

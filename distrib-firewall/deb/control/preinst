@@ -9,8 +9,15 @@
 # SPDX-License-Identifier: EPL-2.0
 #
 
+case "${1:-}" in
+    install|upgrade)
+        /usr/bin/python3 -I -B - <<'KURA_TYPED_MODEM' || exit 1
+raise RuntimeError("Kura modem broker admission was not embedded")
+KURA_TYPED_MODEM
+        ;;
+esac
+
 XML_HEADER='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-SNAPSHOT_0_PATH='/opt/eclipse/kura/user/snapshots/snapshot_0.xml'
 INSTALL_LOG='/var/log/kura-install.log'
 CONFLICTING_PKG='kura-networking'
 
@@ -45,18 +52,39 @@ detect_companion_swap() {
     fi
 }
 
+# Code upgrades preserve all snapshots and current firewall state.
+if [ "${1:-}" = upgrade ]; then
+    exit 0
+fi
+
 detect_companion_swap
+
+# A retained provider never needs to decode the gateway's original snapshots.
+mode=$(/usr/bin/python3 -I -B - firewall-only bootstrap-mode <<'KURA_FIREWALL_BOOTSTRAP'
+raise RuntimeError("Kura capability reader was not embedded")
+KURA_FIREWALL_BOOTSTRAP
+) || exit 1
+case "$mode" in
+    retain) exit 0 ;;
+    bootstrap) ;;
+    *) exit 1 ;;
+esac
 
 echo ""
 echo "Checking Kura snapshot_0.xml..."
 
-if [[ -f "$SNAPSHOT_0_PATH" ]]; then
-    read -r line < "$SNAPSHOT_0_PATH"
-    if [[ "$line" != "$XML_HEADER"* ]]; then
-        echo "Error: Snapshot encrypted." >&2
-        echo "In order to install kura-firewall-only safely, kura-core must never have been started." >&2
+for snapshot in /opt/eclipse/kura/user/snapshots/snapshot_*.xml; do
+    [ -e "$snapshot" ] || [ -L "$snapshot" ] || continue
+    if [ -L "$snapshot" ] || [ ! -f "$snapshot" ]; then
+        echo "Snapshot is not a regular unlinked path: $snapshot" >&2
         exit 1
     fi
-fi
+    line=
+    read -r line < "$snapshot" || [ -n "$line" ]
+    if [[ "$line" != "$XML_HEADER"* ]]; then
+        echo "Error: snapshot is encrypted or not a supported plaintext document: $snapshot" >&2
+        exit 1
+    fi
+done
 
 echo "Kura snapshot_0.xml correct."
