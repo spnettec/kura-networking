@@ -1,5 +1,7 @@
 # Netplan 适配发行入口
 
+> **状态（2026-11-05 起）**：本入口不再是默认方向。用户核定保留 NetworkManager 作为系统网络后端，不再默认迁移 Netplan 或删除 NM（合同见 `../../kura-management-console/docs/management-network-nm-decision-20261105.md`）。本模块、已实现代码、持久状态与证据保留，不自动切换现网；下文是 2026-11-01 的原型构建与验证记录，其验证结果不能当作 NM 方向已验。
+
 2026-11-01。在本仓库执行：
 
 ```sh
