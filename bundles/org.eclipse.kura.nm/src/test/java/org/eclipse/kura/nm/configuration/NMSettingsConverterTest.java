@@ -1406,6 +1406,7 @@ public class NMSettingsConverterTest {
 
         thenNoExceptionOccurred();
         thenResultingMapContains("apn", "mobile.provider.com");
+        thenResultingMapContains("auto-config", true);
     }
 
     @Test
@@ -1423,6 +1424,7 @@ public class NMSettingsConverterTest {
         thenResultingMapContains("username", "username");
         thenResultingMapContains("password", "password");
         thenResultingMapContains("number", "unaStringaPerMe");
+        thenResultingMapContains("auto-config", true);
     }
 
     @Test
@@ -1438,6 +1440,17 @@ public class NMSettingsConverterTest {
         thenResultingMapContains("apn", "mobile.provider.com");
         thenResultingMapNotContains("username");
         thenResultingMapNotContains("password");
+        thenResultingMapContains("auto-config", true);
+    }
+
+    @Test
+    public void buildGsmSettingsShouldEnableAutoConfigWithNoArgument() {
+        givenNetworkPropsCreatedWithTheMap(this.internetNetworkPropertiesInstanciationMap);
+
+        whenBuildGsmSettingsIsRunWith(this.networkProperties, "ttyACM0");
+
+        thenNoExceptionOccurred();
+        thenResultingMapContains("auto-config", true);
     }
 
     @Test
