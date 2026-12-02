@@ -76,6 +76,11 @@ def embed_preinst(control, *, require_location, require_dhcp, require_bind):
 
 def embed_firewall_maintenance(directory):
     guard = firewall_maintenance_source()
+    entry = '    boot = pending_restore()'
+    if guard.count(entry) != 1:
+        raise ValueError('Expected the locked firewall maintenance entrypoint')
+    guard = guard.replace(entry, entry + ''' or os.path.lexists(
+        '/var/lib/kura-management-nm-writer/firewall/networking-baseline/pending.json')''')
     compile(guard, 'verify-firewall-boot-maintenance.py', 'exec')
     for hook in ('preinst', 'prerm', 'postinst', 'postrm'):
         control = directory / hook
