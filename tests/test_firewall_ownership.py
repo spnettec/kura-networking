@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -42,6 +43,43 @@ class FirewallPackageMaintenance(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unpaired Debian package Root"):
                 firewall_maintenance.check("preinst", "upgrade")
             pending.assert_not_called()
+
+
+class SharedBootModelTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(sys.modules, kura_firewall_maintenance=firewall_maintenance))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(Path, 'is_symlink', return_value=False))
+        self.site = self.enterContext(patch.object(firewall_boot, 'snapshots', return_value=(None, None)))
+        self.enterContext(patch.object(firewall_boot.os.path, 'lexists', return_value=False))
+        self.enterContext(patch.object(firewall_maintenance, 'pending_restore', return_value=False))
+        self.pending = self.enterContext(patch.object(firewall_maintenance, 'pending_publication', return_value=False))
+        self.tool = self.enterContext(patch.object(firewall_boot, 'tool_binding', return_value='fixed-worker'))
+        self.binding = dict(rootScope='a' * 64, models={'ipv4': 'b' * 64, 'ipv6': 'c' * 64})
+        self.models = {'confirmed-ipv4': 'v4-original', 'confirmed-ipv6': 'v6-original'}
+        self.confirmed = self.enterContext(patch.object(firewall_boot, 'confirmed_inputs',
+                                                       return_value=(self.binding, self.models)))
+
+    def test_shared_model_requires_both_original_publications_and_a_fixed_provider(self):
+        self.assertEqual(firewall_boot.shared_boot_model(),
+                         {'schemaVersion': 1, 'rootScope': 'a' * 64, 'modelSha256': self.binding['models'],
+                          'models': {'ipv4': 'v4-original', 'ipv6': 'v6-original'}})
+        self.confirmed.assert_called_once_with((None, None))
+        self.assertEqual(self.tool.call_count, 2)
+
+    def test_site_inputs_interruption_and_provider_drift_refuse_export(self):
+        self.site.return_value = (None, (None, (2,)))
+        with self.assertRaisesRegex(ValueError, 'Site firewall'):
+            firewall_boot.shared_boot_model()
+        self.confirmed.assert_not_called()
+        self.site.return_value = (None, None)
+        self.pending.side_effect = [False, True]
+        with self.assertRaisesRegex(ValueError, 'changed during'):
+            firewall_boot.shared_boot_model()
+        self.pending.side_effect = None
+        self.confirmed.return_value = (None, {})
+        with self.assertRaisesRegex(ValueError, 'Both original'):
+            firewall_boot.shared_boot_model()
 
 
 class FirewallBootPreflight(unittest.TestCase):

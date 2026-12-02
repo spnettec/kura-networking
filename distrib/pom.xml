@@ -681,6 +681,16 @@
                                     </mapper>
                                 </data>
                                 <data>
+                                    <type>file</type>
+                                    <src>${project.basedir}/src/main/resources/scripts/kura-networking-shared-firewall-boot.service</src>
+                                    <dst>kura-networking-shared-firewall-boot.service</dst>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/lib/systemd/system</prefix>
+                                        <user>root</user><group>root</group><filemode>644</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
                                     <type>directory</type>
                                     <src>${project.basedir}/src/main/resources/scripts/snapshots</src>
                                     <mapper>

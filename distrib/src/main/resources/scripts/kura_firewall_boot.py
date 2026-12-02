@@ -340,6 +340,35 @@ def confirmed_inputs(captured):
     return binding, read_confirmed_models(selected)
 
 
+def shared_boot_model():
+    """Export the original Networking publications for an independent baseline."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from kura_firewall_maintenance import pending_publication, pending_restore
+    finally:
+        sys.path.pop(0)
+
+    if not all(path.is_file() and not path.is_symlink() for path in (
+            Path('/etc/kura/network-owner-agent'), MARKERS[0])):
+        raise ValueError('Shared boot model requires the original native ownership markers')
+    site = snapshots(metadata_only=True)
+    if any(item is not None for item in site) or os.path.lexists(EXTENSION):
+        raise ValueError('Site firewall inputs require their own boot publisher')
+    if pending_restore() or pending_publication():
+        raise ValueError('Original Networking publication must settle before shared boot')
+    worker = tool_binding(NATIVE_READER)
+    binding, models = confirmed_inputs(site)
+    if (binding is None or set(binding['models']) != {'ipv4', 'ipv6'}
+            or set(models) != {'confirmed-ipv4', 'confirmed-ipv6'}):
+        raise ValueError('Both original Networking boot models are required')
+    if (tool_binding(NATIVE_READER) != worker or snapshots(metadata_only=True) != site
+            or os.path.lexists(EXTENSION) or pending_restore() or pending_publication()):
+        raise ValueError('Original Networking publication changed during shared boot review')
+    return dict(schemaVersion=1, rootScope=binding['rootScope'],
+                modelSha256=binding['models'], models={
+                    family: models['confirmed-' + family] for family in ('ipv4', 'ipv6')})
+
+
 def read_confirmed_models(selected):
     account = pwd.getpwnam('kurad')
     folder = os.open(STATE.parent / 'rules', os.O_RDONLY | os.O_DIRECTORY | SAFE_OPEN)
@@ -582,10 +611,14 @@ def restore(profile):
 
 if __name__ == '__main__':
     try:
-        if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ('networking', 'firewall-only'):
+        if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in (
+                'networking', 'firewall-only', 'shared-model'):
             raise ValueError('Invalid site firewall boot entrypoint')
         with dpkg_idle():
-            print(restore(sys.argv[1]))
+            if sys.argv[1] == 'shared-model':
+                print(json.dumps(shared_boot_model(), ensure_ascii=False, separators=(',', ':')))
+            else:
+                print(restore(sys.argv[1]))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'Cannot restore site firewall rules: {error}', file=sys.stderr)
         sys.exit(1)

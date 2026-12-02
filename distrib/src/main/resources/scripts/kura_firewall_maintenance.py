@@ -13,6 +13,7 @@ import sys
 
 
 STATE = Path('/var/lib/kura-legacy-firewall/boot-restore')
+NATIVE_BASELINE = Path('/var/lib/kura-management-nm-writer/firewall/networking-baseline')
 ACTIONS = {
     'preinst': {'install', 'upgrade'},
     'prerm': {'remove', 'upgrade', 'failed-upgrade', 'deconfigure'},
@@ -22,19 +23,21 @@ ACTIONS = {
 ABORT = {'abort-remove', 'abort-upgrade', 'abort-deconfigure'}
 
 
-def pending_restore():
-    for path in (*reversed(STATE.parents), STATE):
+def pending_restore(directory=None, *, group=0):
+    directory = STATE if directory is None else directory
+    for path in (*reversed(directory.parents), directory):
         try:
             info = path.lstat()
         except FileNotFoundError:
             return False
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError('Unsafe firewall boot restore directory')
-    fd = os.open(STATE, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_DIRECTORY)
+    fd = os.open(directory, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_DIRECTORY)
     try:
         before = os.fstat(fd)
-        if (before.st_uid != 0 or before.st_gid != 0 or stat.S_IMODE(before.st_mode) != 0o700
-                or not os.path.samestat(before, STATE.lstat())):
+        if (before.st_uid != 0 or (group is not None and before.st_gid != group)
+                or stat.S_IMODE(before.st_mode) != 0o700
+                or not os.path.samestat(before, directory.lstat())):
             raise ValueError('Unsafe firewall boot restore directory')
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -267,7 +270,7 @@ def check(hook, action):
     if (os.geteuid() != 0 or os.environ.get('DPKG_ROOT', '') not in ('', '/')
             or os.environ.get('DPKG_ADMINDIR', '/var/lib/dpkg') != '/var/lib/dpkg'):
         raise ValueError('Unpaired Debian package Root')
-    boot = pending_restore()
+    boot = pending_restore() or pending_restore(NATIVE_BASELINE, group=None)
     if boot or pending_publication():
         if hook == 'postinst' and action in ABORT:
             print('preserve')
