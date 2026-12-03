@@ -17,7 +17,8 @@ import static java.util.Objects.isNull;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,6 +30,7 @@ import org.eclipse.kura.KuraErrorCode;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.configuration.ComponentConfiguration;
 import org.eclipse.kura.configuration.ConfigurationService;
+import org.eclipse.kura.core.configuration.ComponentConfigurationImpl;
 import org.eclipse.kura.crypto.CryptoService;
 import org.eclipse.kura.request.handler.jaxrs.DefaultExceptionHandler;
 import org.eclipse.kura.rest.configuration.api.ComponentConfigurationDTO;
@@ -167,18 +169,27 @@ public class NetworkConfigurationRestService {
     public Response updateNetworkComponentConfigurations(UpdateComponentConfigurationRequest request) {
         request.validate();
         final FailureHandler failureHandler = new FailureHandler();
+        final Map<String, Map<String, Object>> updates = new LinkedHashMap<>();
         for (ComponentConfigurationDTO componentConfig : request.getComponentConfigurations()) {
-            if (isNetworkConfigurationPid(componentConfig.getPid())) {
-                failureHandler.runFallibleSubtask("update:" + componentConfig.getPid(), () -> {
-                    final Map<String, Object> configurationProperties = DTOUtil
-                            .dtosToConfigurationProperties(componentConfig.getProperties());
-                    updateNetInterfaces(configurationProperties, componentConfig.getPid());
-                    this.configurationService.updateConfiguration(componentConfig.getPid(), configurationProperties,
-                            false);
-                });
+            final String pid = componentConfig.getPid();
+            if (!isNetworkConfigurationPid(pid)) {
+                continue;
             }
+            failureHandler.runFallibleSubtask("update:" + pid, () -> {
+                final Map<String, Object> properties = new LinkedHashMap<>(updates.getOrDefault(pid, Map.of()));
+                properties.putAll(DTOUtil.dtosToConfigurationProperties(componentConfig.getProperties()));
+                updateNetInterfaces(properties, pid);
+                updates.put(pid, properties);
+            });
         }
-        if (request.isTakeSnapshot()) {
+        if (!updates.isEmpty()) {
+            final List<ComponentConfiguration> configurations = new ArrayList<>();
+            updates.forEach((pid, properties) ->
+                    configurations.add(new ComponentConfigurationImpl(pid, null, properties)));
+            // A separate snapshot could read the old provider state before Config Admin delivers the updates.
+            failureHandler.runFallibleSubtask("update",
+                    () -> this.configurationService.updateConfigurations(configurations, request.isTakeSnapshot()));
+        } else if (request.isTakeSnapshot()) {
             failureHandler.runFallibleSubtask(SUBTASK_SNAPSHOT_TAG, () -> this.configurationService.snapshot());
         }
         failureHandler.checkStatus();
@@ -280,21 +291,13 @@ public class NetworkConfigurationRestService {
 
     private void updateNetInterfaces(Map<String, Object> configurationProperties, String pid) throws KuraException {
         if (pid.equals(NETWORK_CONFIGURATION_SERVICE_PID)) {
-            Set<String> interfaceNames = new HashSet<>();
-            configurationProperties.keySet().forEach(key -> {
-                Optional<String> interfaceName = parseInterfaceName(key);
-                interfaceName.ifPresent(interfaceNames::add);
-            });
             Map<String, Object> properties = this.configurationService.getComponentConfiguration(pid)
                     .getConfigurationProperties();
-            String netInterfaces = (String) properties.get("net.interfaces");
-            List<String> netInterfacesList = Arrays.asList(netInterfaces.split(","));
-            for (String name : interfaceNames) {
-                if (!netInterfacesList.contains(name)) {
-                    netInterfaces += "," + name;
-                }
-            }
-            configurationProperties.put("net.interfaces", netInterfaces);
+            String netInterfaces = (String) properties.getOrDefault("net.interfaces", "");
+            Set<String> interfaceNames = new LinkedHashSet<>(Arrays.asList(netInterfaces.split(",")));
+            interfaceNames.remove("");
+            configurationProperties.keySet().forEach(key -> parseInterfaceName(key).ifPresent(interfaceNames::add));
+            configurationProperties.put("net.interfaces", String.join(",", interfaceNames));
         }
     }
 

@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -159,6 +160,30 @@ public class NetworkConfigurationRestServiceTest {
     }
 
     @Test
+    public void shouldSnapshotTheSubmittedNetworkUpdatesWithTheConfigurationWrite() throws KuraException {
+        givenMockNetworkConfigurationService();
+        var request = JsonParser.parseString(RestNetworkConfigurationJson.NETWORK_CONFIGURATION_UPDATE_REQUEST)
+                .getAsJsonObject();
+        request.addProperty("takeSnapshot", true);
+        var firewall = JsonParser.parseString(RestNetworkConfigurationJson.FIREWALL_IP6_UPDATE_REQUEST)
+                .getAsJsonObject().getAsJsonArray("configs").get(0);
+        request.getAsJsonArray("configs").add(firewall);
+
+        whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                request.toString());
+
+        thenRequestSucceeds();
+        Mockito.verify(configurationService).updateConfigurations(ArgumentMatchers.argThat(configurations ->
+                configurations.size() == 2
+                        && configurations.stream().anyMatch(config -> NETWORK_CONF_SERVICE_PID.equals(config.getPid())
+                                && "eth0,wlan0".equals(config.getConfigurationProperties().get("net.interfaces")))
+                        && configurations.stream().anyMatch(config -> IP6_FIREWALL_CONF_SERVICE_PID.equals(config.getPid())
+                                && config.getConfigurationProperties().containsKey("firewall.ipv6.open.ports"))),
+                ArgumentMatchers.eq(true));
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
+    @Test
     public void shouldReturnEmptyArray() throws KuraException {
         givenMockUpdateConfiguration();
 
@@ -253,15 +278,15 @@ public class NetworkConfigurationRestServiceTest {
                 .thenReturn(mockIp6Config.getComponentConfiguration());
     }
 
-    @SuppressWarnings("unchecked")
     private void givenMockUpdateConfiguration() throws KuraException {
         final Answer<?> configurationUpdateAnswer = i -> {
-            this.receivedConfigsByPid.put(i.getArgument(0, String.class), i.getArgument(1, Map.class));
+            final List<ComponentConfiguration> configs = i.getArgument(0);
+            configs.forEach(config -> this.receivedConfigsByPid.put(config.getPid(), config.getConfigurationProperties()));
             return (Void) null;
         };
         Mockito.doAnswer(configurationUpdateAnswer)
                 .when(configurationService)
-                .updateConfiguration(ArgumentMatchers.any(), ArgumentMatchers.any(), ArgumentMatchers.anyBoolean());
+                .updateConfigurations(ArgumentMatchers.anyList(), ArgumentMatchers.anyBoolean());
     }
 
     private void givenMockNetworkConfigurationService() throws KuraException {
