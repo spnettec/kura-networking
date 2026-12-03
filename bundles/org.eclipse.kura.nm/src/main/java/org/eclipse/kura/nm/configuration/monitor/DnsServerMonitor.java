@@ -241,8 +241,7 @@ public class DnsServerMonitor {
     private void addIpv6DnsLan(NetInterfaceConfig<?> config, Set<NetworkPrefix> networks)
             throws IOException, DBusException {
         String name = config.getName();
-        if (!(isSupportedInterfaceType(config) || config.getType() == NetInterfaceType.VLAN)
-                || !isEnabledIpv6DnsLan(name)) {
+        if (!isSupportedInterfaceType(config) || !isEnabledIpv6DnsLan(name)) {
             return;
         }
         String method = ipv6AddressMethod(name);
@@ -310,7 +309,8 @@ public class DnsServerMonitor {
             NetInterfaceConfig<? extends NetInterfaceAddressConfig> netInterfaceConfig) {
         return netInterfaceConfig.getType() == NetInterfaceType.ETHERNET
                 || netInterfaceConfig.getType() == NetInterfaceType.WIFI
-                || netInterfaceConfig.getType() == NetInterfaceType.MODEM;
+                || netInterfaceConfig.getType() == NetInterfaceType.MODEM
+                || netInterfaceConfig.getType() == NetInterfaceType.VLAN;
     }
 
     private boolean isEnabledForLan(NetInterfaceConfig<? extends NetInterfaceAddressConfig> netInterfaceConfig) {

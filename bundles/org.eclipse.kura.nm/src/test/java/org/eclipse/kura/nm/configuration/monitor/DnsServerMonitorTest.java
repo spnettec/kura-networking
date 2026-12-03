@@ -59,6 +59,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -209,10 +211,15 @@ public class DnsServerMonitorTest {
         verify(applier).applyLanConfiguration(disabled, false);
     }
 
-    @Test
-    void dualStackListenerSeparatesExplicitLanFamiliesFromUpstreamTransport() throws IOException, KuraException {
+    @ParameterizedTest
+    @ValueSource(strings = { "WIFI", "VLAN" })
+    void dualStackListenerSeparatesExplicitLanFamiliesFromUpstreamTransport(String interfaceType)
+            throws IOException, KuraException {
         givenNetworkProperties();
         Map<String, Object> properties = this.networkProperties.getProperties();
+        properties.put("net.interface.wlan0.type", interfaceType);
+        properties.put("net.interface.wlan0.config.vlan.parent", "eth0");
+        properties.put("net.interface.wlan0.config.vlan.id", 227);
         properties.put("net.interface.eth0.config.ip6.dnsProxy.enabled", true);
         properties.put("net.interface.eth0.config.ip6.status", "netIPv6StatusEnabledLAN");
         properties.put("net.interface.eth0.config.ip6.address.method", "netIPv6MethodManual");
