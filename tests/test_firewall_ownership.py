@@ -122,13 +122,44 @@ class FirewallBootPreflight(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             history = Path(name)
             (history / (op + ".staged")).touch()
-            for change in ({"profile": "firewall-only"}, {"nativeReader": ["worker", "updated"]},
+            for change in ({"profile": "firewall-only"}, {"profile": "shared-model"},
+                           {"nativeReader": ["worker", "updated"]},
                            {"inputs": [None, "site"]}):
                 with self.subTest(change=change), patch.object(firewall_boot, "confirmed_step") as worker:
                     with self.assertRaisesRegex(ValueError, "different startup inputs or tools"):
                         firewall_boot.resume_staged_receipt(self.directory, history, pending, binding | change)
                     worker.assert_not_called()
                     self.assertTrue((history / (op + ".staged")).is_file())
+
+    def test_standalone_boot_uses_the_paired_worker_only_for_a_confirmed_family(self):
+        self.observe.side_effect = [(self.input[0], None), (self.metadata[0], None)]
+        scaffold = self.standard
+        selected = {"rootScope": "a" * 64, "models": {"ipv6": "b" * 64}}
+        with patch.object(firewall_boot.os.path, "lexists", return_value=True), \
+                patch.object(Path, "exists", return_value=True), \
+                patch.object(firewall_boot, "tool_binding", return_value=["worker", "original"]), \
+                patch.object(firewall_boot, "standalone_binding", return_value=scaffold), \
+                patch.object(firewall_boot.subprocess, "check_output", return_value=b"1\n"), \
+                patch.object(firewall_boot, "confirmed_inputs", return_value=(selected, {"confirmed-ipv6": "model"})), \
+                patch.object(firewall_boot, "restore_and_record") as record:
+            self.assertEqual("1 0", firewall_boot.restore("firewall-only"))
+        _, binding, steps, models = record.call_args.args
+        self.assertEqual(selected, binding["confirmed"])
+        self.assertEqual(["iptables", firewall_boot.SCAFFOLD, "confirmed-ipv6"], [step[0] for step in steps])
+        self.assertEqual({"ipv6": "b" * 64}, steps[1][1].args[1])
+        self.assertEqual({"confirmed-ipv6": "model"}, models)
+
+    def test_unpaired_standalone_worker_refuses_before_a_boot_record(self):
+        self.observe.side_effect = [(None, None), (None, None)]
+        with patch.object(firewall_boot.os.path, "lexists", return_value=True), \
+                patch.object(Path, "exists", return_value=True), \
+                patch.object(firewall_boot, "tool_binding", return_value=["worker", "old"]), \
+                patch.object(firewall_boot.subprocess, "check_output", return_value=b""), \
+                patch.object(firewall_boot, "restore_and_record") as record:
+            with self.assertRaisesRegex(ValueError, "paired native boot worker"):
+                firewall_boot.restore("firewall-only")
+        record.assert_not_called()
+        self.commands.assert_not_called()
 
     def test_receipt_lookup_refuses_forwarding_drift_before_contacting_worker(self):
         pending = {"nativeForwarding": ["0", "0"], "nativeIds": {"ipv4": "original"},

@@ -278,6 +278,18 @@
                                 </data>
                                 <data>
                                     <type>file</type>
+                                    <src>${project.basedir}/../distrib/src/main/resources/scripts/firewall.init</src>
+                                    <dst>kura-firewall-scaffold</dst>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/bin</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>700</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <type>file</type>
                                     <src>${project.basedir}/../distrib/src/main/resources/scripts/kura_firewall_boot.py</src>
                                     <mapper>
                                         <type>perm</type>

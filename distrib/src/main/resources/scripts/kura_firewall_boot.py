@@ -26,9 +26,11 @@ FAMILIES = ('iptables', 'ip6tables')
 STATE = Path('/var/lib/kura-legacy-firewall/boot-restore')
 DPKG_LOCK = Path('/var/lib/dpkg/lock')
 LAUNCHER = '/opt/eclipse/kura/bin/firewall'
+STANDALONE_SCAFFOLD = '/opt/eclipse/kura/bin/kura-firewall-scaffold'
 EXTENSION = Path('/etc/init.d/firewall_cust')
 FORWARDING = (Path('/proc/sys/net/ipv4/ip_forward'), Path('/proc/sys/net/ipv6/conf/all/forwarding'))
 STANDARD = 'standard-configuration'
+SCAFFOLD = 'firewall-only-scaffold'
 NATIVE_READER = Path('/usr/libexec/kura-firewall-publish/worker')
 CLASSIC_TABLES = {'filter', 'nat', 'mangle', 'raw', 'security'}
 ENVIRONMENT = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
@@ -316,6 +318,21 @@ def standard_digest(binding, claims, reader):
     return sha256(json.dumps(state).encode('ascii')).hexdigest()
 
 
+def standalone_binding():
+    return {'launcher': tool_binding(STANDALONE_SCAFFOLD),
+            'shell': tool_binding('/bin/bash'),
+            'commands': [named_tool_binding(name) for name in FAMILIES],
+            'readbacks': [named_tool_binding(name + '-save') for name in FAMILIES]}
+
+
+def configure_standalone(binding, models, observed, directory):
+    if binding != standalone_binding() or snapshots(metadata_only=True) != observed:
+        raise ValueError('Standalone firewall configuration inputs changed')
+    for family in models:
+        subprocess.run(['/bin/bash', STANDALONE_SCAFFOLD, '--confirmed-scaffold', family], check=True,
+                       env=dict(os.environ, **ENVIRONMENT), pass_fds=(directory,))
+
+
 def confirmed_inputs(captured):
     missing = [(family, name) for family, name, site in zip(('ipv4', 'ipv6'), FAMILIES, captured, strict=True)
                if site is None]
@@ -428,7 +445,7 @@ def resume_staged_receipt(directory, history, pending, binding):
         return False
     recorded = pending['binding']
     confirmed = recorded.get('confirmed')
-    if (binding.get('profile') != 'networking' or confirmed is None
+    if (binding.get('profile') not in ('networking', 'firewall-only') or confirmed is None
             or recorded != dict(binding, confirmed=confirmed)):
         raise ValueError('Staged boot receipt belongs to different startup inputs or tools')
     models = read_confirmed_models(confirmed['models'])
@@ -475,7 +492,7 @@ def restore_and_record(directory, binding, steps, native=None):
             return
         # The standard readback covers both families. Check visibility before recording
         # an intent or changing either family on a gateway with native nftables rules.
-        checks = steps[-1:] if steps[-1][0] == STANDARD else steps
+        checks = steps[-1:] if steps[-1][0] in (STANDARD, SCAFFOLD) else steps
         for _, _, readback in checks:
             readback()
         pending = dict(schema=1, operationId=str(uuid.uuid4()), binding=binding, completed={}, issued=None)
@@ -513,7 +530,7 @@ def restore_and_record(directory, binding, steps, native=None):
     # readback supersedes them once it has a durable receipt.
     # A standard or native step reads both families and both forwarding controls.
     last_check = max((i for i, (name, _, _) in enumerate(steps)
-                      if name in completed and (name == STANDARD or name in native)), default=0)
+                      if name in completed and (name in (STANDARD, SCAFFOLD) or name in native)), default=0)
     checks_and_steps = steps[last_check:]
     for name, apply, readback in checks_and_steps:
         if name in completed:
@@ -570,7 +587,8 @@ def restore(profile):
         subprocess.run([binary, '--test'], input=raw, env=ENVIRONMENT, stdout=sys.stderr, check=True, timeout=30)
     original = tuple((None, item[1]) if item is not None else None for item in captured)
     forwarding = tuple('1' if item and requests_forwarding(item[0]) else '0' for item in captured)
-    with boot_state(bool(operations) or profile == 'networking') as directory:
+    standalone = profile == 'firewall-only' and None in captured and os.path.lexists(STATE.parent / 'publication')
+    with boot_state(bool(operations) or profile == 'networking' or standalone) as directory:
         if snapshots(metadata_only=True) != original:
             raise ValueError('Site firewall inputs changed during boot preflight')
         if agent_owns_firewall():
@@ -582,6 +600,11 @@ def restore(profile):
                 binding['nativeReader'] = reader
             if profile == 'networking':
                 binding['standard'] = standard_binding()
+            if standalone:
+                if reader is None or subprocess.check_output(
+                        [NATIVE_READER, '--supports-firewall-only-boot'], env=ENVIRONMENT, timeout=5) != b'1\n':
+                    raise ValueError('Standalone firewall requires a paired native boot worker')
+                binding['scaffold'] = standalone_binding()
             check_publication_history(directory, binding)
             claims = {family: set() for family in FAMILIES}
             for name, _, _, raw in operations:
@@ -597,13 +620,23 @@ def restore(profile):
                     tables.update(CLASSIC_TABLES if standard.get('extension') else ('filter', 'nat', 'mangle'))
                 steps.append((STANDARD, partial(configure_standard, standard, forwarding),
                               partial(standard_digest, standard, claims, reader)))
+            selected = None
+            if profile == 'networking' or standalone:
                 selected, native = confirmed_inputs(captured)
-                if selected:
-                    binding['confirmed'] = selected
-                    readback = partial(standard_digest, standard, claims, reader)
-                    steps.extend((name, None, readback) for name in native)
+            if selected:
+                binding['confirmed'] = selected
+                if standalone:
+                    scaffold = binding['scaffold']
+                    models = selected['models']
+                    for name, family in zip(FAMILIES, ('ipv4', 'ipv6'), strict=True):
+                        if family in models:
+                            claims[name].update(('filter', 'nat', 'mangle'))
+                    steps.append((SCAFFOLD, partial(configure_standalone, scaffold, models, original),
+                                  partial(standard_digest, scaffold, claims, reader)))
+                readback = partial(standard_digest, binding.get('scaffold', binding.get('standard')), claims, reader)
+                steps.extend((name, None, readback) for name in native)
             restore_and_record(directory, binding, steps, native)
-            if profile == 'networking' and selected and selected.get('forwarding'):
+            if selected and selected.get('forwarding'):
                 forwarding = tuple('1' if family in selected['forwarding'] else value
                                    for family, value in zip(('ipv4', 'ipv6'), forwarding, strict=True))
     return ' '.join(forwarding)

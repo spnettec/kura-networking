@@ -33,7 +33,16 @@ class FirewallSourceTest(unittest.TestCase):
             (self.base / name).write_text('#!/bin/bash\nexit 0\n')
         builder.embed_firewall_maintenance(self.base)
         for name in ('preinst', 'prerm', 'postinst', 'postrm'):
-            self.assertIn(guard, (self.base / name).read_text())
+            embedded = (self.base / name).read_text().split("<<'KURA_FIREWALL_BOOT_MAINTENANCE'\n", 1)[1]
+            embedded = embedded.split('\nKURA_FIREWALL_BOOT_MAINTENANCE\n', 1)[0]
+            shared = embedded.replace(
+                "boot = pending_restore() or os.path.lexists(\n"
+                "        '/var/lib/kura-management-nm-writer/firewall/networking-baseline/pending.json')",
+                'boot = pending_restore()',
+                1,
+            )
+            self.assertNotEqual(embedded, shared)
+            self.assertEqual(guard, shared)
 
     def test_helper_change_cannot_silently_diverge_from_core_source(self):
         self.helper.write_bytes(self.helper.read_bytes() + b'\n# divergent copy\n')
