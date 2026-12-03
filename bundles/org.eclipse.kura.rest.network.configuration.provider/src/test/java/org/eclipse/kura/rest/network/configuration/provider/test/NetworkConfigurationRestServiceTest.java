@@ -15,6 +15,7 @@ package org.eclipse.kura.rest.network.configuration.provider.test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.when;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -41,6 +42,8 @@ import org.eclipse.kura.rest.network.configuration.provider.test.responses.MockC
 import org.eclipse.kura.rest.network.configuration.provider.test.responses.RestNetworkConfigurationJson;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
@@ -181,6 +184,65 @@ public class NetworkConfigurationRestServiceTest {
                                 && config.getConfigurationProperties().containsKey("firewall.ipv6.open.ports"))),
                 ArgumentMatchers.eq(true));
         Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void rejectsTruncatedNatPolicyBeforeWritingEitherComponent(boolean ipv6) throws KuraException {
+        givenMockNetworkConfigurationService();
+        String valid = "eth0,wlan0,udp,,,true,#";
+        String joined = "eth0,wlan0,udp,,,false,#eth0,eth1,udp,,,true,#";
+
+        whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                networkUpdateWithNat(ipv6, valid + ";" + joined));
+
+        thenResponseCodeIs(400);
+        Mockito.verify(configurationService, Mockito.never())
+                .updateConfigurations(ArgumentMatchers.anyList(), ArgumentMatchers.anyBoolean());
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
+    @Test
+    public void rejectsInvalidMasqueradeWithoutNormalizingItToFalse() throws KuraException {
+        givenMockNetworkConfigurationService();
+
+        whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                networkUpdateWithNat(true, "eth0,wlan0,udp,,,enabled,#"));
+
+        thenResponseCodeIs(400);
+        Mockito.verify(configurationService, Mockito.never())
+                .updateConfigurations(ArgumentMatchers.anyList(), ArgumentMatchers.anyBoolean());
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "eth0,wlan0,udp,,,true,#;eth0,eth1,udp,,,false,#;"})
+    public void preservesValidNatRulesAndExplicitClearing(String nat) throws KuraException {
+        givenMockNetworkConfigurationService();
+        givenMockUpdateConfiguration();
+
+        whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                networkUpdateWithNat(true, nat));
+
+        thenRequestSucceeds();
+        thenValueIsUpdated(IP6_FIREWALL_CONF_SERVICE_PID, "firewall.ipv6.nat", nat);
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
+    private String networkUpdateWithNat(boolean ipv6, String rules) {
+        var request = JsonParser.parseString(RestNetworkConfigurationJson.NETWORK_CONFIGURATION_UPDATE_REQUEST)
+                .getAsJsonObject();
+        request.addProperty("takeSnapshot", true);
+        var firewall = new JsonObject();
+        firewall.addProperty("pid", ipv6 ? IP6_FIREWALL_CONF_SERVICE_PID : IP4_FIREWALL_CONF_SERVICE_PID);
+        var property = new JsonObject();
+        property.addProperty("type", "STRING");
+        property.addProperty("value", rules);
+        var properties = new JsonObject();
+        properties.add(ipv6 ? "firewall.ipv6.nat" : "firewall.nat", property);
+        firewall.add("properties", properties);
+        request.getAsJsonArray("configs").add(firewall);
+        return request.toString();
     }
 
     @Test

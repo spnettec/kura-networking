@@ -32,6 +32,7 @@ import org.eclipse.kura.configuration.ComponentConfiguration;
 import org.eclipse.kura.configuration.ConfigurationService;
 import org.eclipse.kura.core.configuration.ComponentConfigurationImpl;
 import org.eclipse.kura.crypto.CryptoService;
+import org.eclipse.kura.net.firewall.FirewallConfiguration;
 import org.eclipse.kura.request.handler.jaxrs.DefaultExceptionHandler;
 import org.eclipse.kura.rest.configuration.api.ComponentConfigurationDTO;
 import org.eclipse.kura.rest.configuration.api.ComponentConfigurationList;
@@ -57,6 +58,7 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.Response.Status;
 
 @Path("networkConfiguration/v1")
 public class NetworkConfigurationRestService {
@@ -64,9 +66,10 @@ public class NetworkConfigurationRestService {
     private static final Logger logger = LoggerFactory.getLogger(NetworkConfigurationRestService.class);
     private static final String KURA_PERMISSION_REST_CONFIGURATION_ROLE = "kura.permission.rest.network.configuration";
     private static final String NETWORK_CONFIGURATION_SERVICE_PID = "org.eclipse.kura.net.admin.NetworkConfigurationService";
+    private static final String FIREWALL_CONFIGURATION_SERVICE_PID = "org.eclipse.kura.net.admin.FirewallConfigurationService";
+    private static final String FIREWALL_IPV6_CONFIGURATION_SERVICE_PID = "org.eclipse.kura.net.admin.ipv6.FirewallConfigurationServiceIPv6";
     private static final List<String> NETWORK_CONFIGURATION_PIDS = Arrays.asList(NETWORK_CONFIGURATION_SERVICE_PID,
-            "org.eclipse.kura.net.admin.FirewallConfigurationService",
-            "org.eclipse.kura.net.admin.ipv6.FirewallConfigurationServiceIPv6");
+            FIREWALL_CONFIGURATION_SERVICE_PID, FIREWALL_IPV6_CONFIGURATION_SERVICE_PID);
     private static final String SUBTASK_SNAPSHOT_TAG = "snapshot";
     private ConfigurationService configurationService;
     private CryptoService cryptoService;
@@ -182,6 +185,8 @@ public class NetworkConfigurationRestService {
                 updates.put(pid, properties);
             });
         }
+        failureHandler.checkStatus();
+        updates.forEach(NetworkConfigurationRestService::validateNatRules);
         if (!updates.isEmpty()) {
             final List<ComponentConfiguration> configurations = new ArrayList<>();
             updates.forEach((pid, properties) ->
@@ -194,6 +199,31 @@ public class NetworkConfigurationRestService {
         }
         failureHandler.checkStatus();
         return Response.ok().build();
+    }
+
+    private static void validateNatRules(String pid, Map<String, Object> properties) {
+        String property = switch (pid) {
+        case FIREWALL_CONFIGURATION_SERVICE_PID -> FirewallConfiguration.NAT_PROP_NAME;
+        case FIREWALL_IPV6_CONFIGURATION_SERVICE_PID -> "firewall.ipv6.nat";
+        default -> null;
+        };
+        if (property == null || !properties.containsKey(property)) {
+            return;
+        }
+        if (!(properties.get(property) instanceof String rules) || !natRulesRoundTrip(rules)) {
+            throw DefaultExceptionHandler.buildWebApplicationException(Status.BAD_REQUEST,
+                    "Malformed NAT rules in " + property);
+        }
+    }
+
+    private static boolean natRulesRoundTrip(String rules) {
+        // Both providers use the same NAT syntax. The legacy parser skips malformed rows
+        // and maps any unrecognized masquerade value to false, so require a lossless read.
+        var parsed = new FirewallConfiguration(Map.of(FirewallConfiguration.NAT_PROP_NAME, rules));
+        String serialized = (String) parsed.getConfigurationProperties().get(FirewallConfiguration.NAT_PROP_NAME);
+        // The parser accepts either Boolean case and an optional trailing rule separator.
+        return rules.equalsIgnoreCase(serialized)
+                || !serialized.isEmpty() && rules.equalsIgnoreCase(serialized + ";");
     }
 
     @GET
