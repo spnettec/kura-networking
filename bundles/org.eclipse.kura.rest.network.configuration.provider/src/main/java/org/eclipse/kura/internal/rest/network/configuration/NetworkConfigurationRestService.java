@@ -31,6 +31,7 @@ import org.eclipse.kura.KuraException;
 import org.eclipse.kura.configuration.ComponentConfiguration;
 import org.eclipse.kura.configuration.ConfigurationService;
 import org.eclipse.kura.core.configuration.ComponentConfigurationImpl;
+import org.eclipse.kura.core.net.FirewallConfigurationIPv6;
 import org.eclipse.kura.crypto.CryptoService;
 import org.eclipse.kura.net.firewall.FirewallConfiguration;
 import org.eclipse.kura.request.handler.jaxrs.DefaultExceptionHandler;
@@ -186,7 +187,7 @@ public class NetworkConfigurationRestService {
             });
         }
         failureHandler.checkStatus();
-        updates.forEach(NetworkConfigurationRestService::validateNatRules);
+        updates.forEach(NetworkConfigurationRestService::validateFirewallRules);
         if (!updates.isEmpty()) {
             final List<ComponentConfiguration> configurations = new ArrayList<>();
             updates.forEach((pid, properties) ->
@@ -201,29 +202,59 @@ public class NetworkConfigurationRestService {
         return Response.ok().build();
     }
 
-    private static void validateNatRules(String pid, Map<String, Object> properties) {
-        String property = switch (pid) {
-        case FIREWALL_CONFIGURATION_SERVICE_PID -> FirewallConfiguration.NAT_PROP_NAME;
-        case FIREWALL_IPV6_CONFIGURATION_SERVICE_PID -> "firewall.ipv6.nat";
-        default -> null;
-        };
-        if (property == null || !properties.containsKey(property)) {
+    /**
+     * The legacy firewall parsers silently skip every row they cannot parse and map any
+     * unrecognized masquerade token to false, so a submitted policy could be acknowledged
+     * while a different one is persisted. Require that each row survives the parser and
+     * that masquerade is spelled as a Boolean before anything is written.
+     */
+    private static void validateFirewallRules(String pid, Map<String, Object> properties) {
+        boolean ipv6 = FIREWALL_IPV6_CONFIGURATION_SERVICE_PID.equals(pid);
+        if (!ipv6 && !FIREWALL_CONFIGURATION_SERVICE_PID.equals(pid)) {
             return;
         }
-        if (!(properties.get(property) instanceof String rules) || !natRulesRoundTrip(rules)) {
-            throw DefaultExceptionHandler.buildWebApplicationException(Status.BAD_REQUEST,
-                    "Malformed NAT rules in " + property);
+        List<String> ruleProperties = ipv6
+                ? List.of(FirewallConfigurationIPv6.OPEN_PORTS_IPV6_PROP_NAME,
+                        FirewallConfigurationIPv6.PORT_FORWARDING_IPV6_PROP_NAME,
+                        FirewallConfigurationIPv6.NAT_IPV6_PROP_NAME)
+                : List.of(FirewallConfiguration.OPEN_PORTS_PROP_NAME, FirewallConfiguration.PORT_FORWARDING_PROP_NAME,
+                        FirewallConfiguration.NAT_PROP_NAME);
+        for (String property : ruleProperties) {
+            if (!properties.containsKey(property)) {
+                continue;
+            }
+            if (!(properties.get(property) instanceof String rules) || !rowsParseLosslessly(pid, property, rules)) {
+                throw DefaultExceptionHandler.buildWebApplicationException(Status.BAD_REQUEST,
+                        (property.endsWith(".nat") ? "Malformed NAT rules in " : "Malformed firewall rules in ") + property);
+            }
         }
     }
 
-    private static boolean natRulesRoundTrip(String rules) {
-        // Both providers use the same NAT syntax. The legacy parser skips malformed rows
-        // and maps any unrecognized masquerade value to false, so require a lossless read.
-        var parsed = new FirewallConfiguration(Map.of(FirewallConfiguration.NAT_PROP_NAME, rules));
-        String serialized = (String) parsed.getConfigurationProperties().get(FirewallConfiguration.NAT_PROP_NAME);
-        // The parser accepts either Boolean case and an optional trailing rule separator.
-        return rules.equalsIgnoreCase(serialized)
-                || !serialized.isEmpty() && rules.equalsIgnoreCase(serialized + ";");
+    private static boolean rowsParseLosslessly(String pid, String property, String rules) {
+        int masqueradeIndex = property.endsWith(".nat") ? 5 : property.endsWith(".port.forwarding") ? 6 : -1;
+        int submitted = 0;
+        for (String row : rules.split(";")) {
+            if (row.isEmpty()) {
+                continue;
+            }
+            submitted++;
+            if (masqueradeIndex >= 0) {
+                String[] fields = row.split(",");
+                String token = fields.length > masqueradeIndex ? fields[masqueradeIndex] : "";
+                if (!token.equalsIgnoreCase("true") && !token.equalsIgnoreCase("false")) {
+                    return false;
+                }
+            }
+        }
+        Map<String, Object> single = Map.of(property, rules);
+        FirewallConfiguration parsed = FIREWALL_IPV6_CONFIGURATION_SERVICE_PID.equals(pid)
+                ? new FirewallConfigurationIPv6(single)
+                : new FirewallConfiguration(single);
+        int accepted = property.endsWith(".open.ports") ? parsed.getOpenPortConfigs().size()
+                : property.endsWith(".port.forwarding") ? parsed.getPortForwardConfigs().size()
+                        : parsed.getNatConfigs().size();
+        // The parsers tolerate an optional trailing rule separator; nothing else may vanish.
+        return submitted == accepted;
     }
 
     @GET

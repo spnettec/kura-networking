@@ -230,19 +230,96 @@ public class NetworkConfigurationRestServiceTest {
     }
 
     private String networkUpdateWithNat(boolean ipv6, String rules) {
+        return networkUpdateWithFirewallRule(ipv6, ipv6 ? "firewall.ipv6.nat" : "firewall.nat", rules);
+    }
+
+    private String networkUpdateWithFirewallRule(boolean ipv6, String property, String value) {
+        return networkUpdateWithFirewallRules(ipv6, Map.of(property, value));
+    }
+
+    private String networkUpdateWithFirewallRules(boolean ipv6, Map<String, String> rulesByProperty) {
         var request = JsonParser.parseString(RestNetworkConfigurationJson.NETWORK_CONFIGURATION_UPDATE_REQUEST)
                 .getAsJsonObject();
         request.addProperty("takeSnapshot", true);
         var firewall = new JsonObject();
         firewall.addProperty("pid", ipv6 ? IP6_FIREWALL_CONF_SERVICE_PID : IP4_FIREWALL_CONF_SERVICE_PID);
-        var property = new JsonObject();
-        property.addProperty("type", "STRING");
-        property.addProperty("value", rules);
         var properties = new JsonObject();
-        properties.add(ipv6 ? "firewall.ipv6.nat" : "firewall.nat", property);
+        rulesByProperty.forEach((name, value) -> {
+            var property = new JsonObject();
+            property.addProperty("type", "STRING");
+            property.addProperty("value", value);
+            properties.add(name, property);
+        });
         firewall.add("properties", properties);
         request.getAsJsonArray("configs").add(firewall);
         return request.toString();
+    }
+
+    private static String openPorts(boolean ipv6) {
+        return ipv6 ? "firewall.ipv6.open.ports" : "firewall.open.ports";
+    }
+
+    private static String portForwarding(boolean ipv6) {
+        return ipv6 ? "firewall.ipv6.port.forwarding" : "firewall.port.forwarding";
+    }
+
+    private static String nat(boolean ipv6) {
+        return ipv6 ? "firewall.ipv6.nat" : "firewall.nat";
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void rejectsOpenPortAndPortForwardingRowsTheLegacyParserWouldDrop(boolean ipv6) throws KuraException {
+        givenMockNetworkConfigurationService();
+        String anyNet = ipv6 ? "0:0:0:0:0:0:0:0/0" : "0.0.0.0/0";
+        String open = ipv6 ? "1234,tcp," + anyNet + ",,,,#" : "22,tcp," + anyNet + ",,,,#";
+        String truncatedOpen = open.substring(0, open.indexOf(",") + 5);
+        String forward = ipv6 ? "eth0,eth1,2001:db8::10,tcp,8080,80,true," + anyNet + ",,,#"
+                : "eth0,eth1,192.0.2.10,tcp,8080,80,true," + anyNet + ",,,#";
+        String[][] malformed = {
+            { openPorts(ipv6), open + ";" + truncatedOpen }, // truncated second row
+            { openPorts(ipv6), open + open }, // rows joined without a separator
+            { openPorts(ipv6), "22,xxx," + anyNet + ",,,,#" }, // unknown protocol
+            { openPorts(ipv6), "abc,tcp," + anyNet + ",,,,#" }, // non numeric port
+            { openPorts(ipv6), "22,tcp,999.0.0.0/24,,,,,#" }, // unparseable permitted network
+            { portForwarding(ipv6), forward + ";eth0,eth1,192.0.2.10,tcp,8080" }, // truncated second row
+            { portForwarding(ipv6), forward.replace("192.0.2.10", "not-an-address").replace("2001:db8::10",
+                    "not-an-address") }, // unparseable address
+            { portForwarding(ipv6), forward.replace(",true,", ",enabled,") }, // unrecognized masquerade
+        };
+
+        for (String[] rule : malformed) {
+            whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                    networkUpdateWithFirewallRule(ipv6, rule[0], rule[1]));
+            int status = new KuraResponsePayload(this.response.getPayload()).getResponseCode();
+            assertEquals(400, status, () -> rule[0] + " :: " + rule[1]);
+        }
+        Mockito.verify(configurationService, Mockito.never())
+                .updateConfigurations(ArgumentMatchers.anyList(), ArgumentMatchers.anyBoolean());
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void preservesValidOpenPortAndPortForwardingRowsAndExplicitClearing(boolean ipv6) throws KuraException {
+        givenMockNetworkConfigurationService();
+        givenMockUpdateConfiguration();
+        // An empty permitted network is the parser's documented default-network shorthand.
+        String open = ipv6 ? "1234,tcp,0:0:0:0:0:0:0:0/0,,,,,#;1235,udp,,,,,,#;"
+                : "22,tcp,0.0.0.0/0,,,,,#;8080:8090,udp,,,eth0,,,#;";
+        String forward = ipv6 ? "eth0,eth1,2001:db8::10,tcp,8080,80,TRUE,0:0:0:0:0:0:0:0/0,,,#;"
+                : "eth0,eth1,192.0.2.10,tcp,8080,80,FALSE,,,,#;";
+
+        whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                networkUpdateWithFirewallRules(ipv6, Map.of(openPorts(ipv6), open, portForwarding(ipv6), forward,
+                        nat(ipv6), "")));
+
+        thenRequestSucceeds();
+        String pid = ipv6 ? IP6_FIREWALL_CONF_SERVICE_PID : IP4_FIREWALL_CONF_SERVICE_PID;
+        thenValueIsUpdated(pid, openPorts(ipv6), open);
+        thenValueIsUpdated(pid, portForwarding(ipv6), forward);
+        thenValueIsUpdated(pid, nat(ipv6), "");
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
     }
 
     @Test
