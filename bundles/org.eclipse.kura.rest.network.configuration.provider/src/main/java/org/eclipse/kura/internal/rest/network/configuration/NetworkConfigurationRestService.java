@@ -237,6 +237,12 @@ public class NetworkConfigurationRestService {
         }
     }
 
+    private static final Set<String> IP4_STATUSES = Set.of("netIPv4StatusDisabled", "netIPv4StatusUnmanaged",
+            "netIPv4StatusL2Only", "netIPv4StatusEnabledLAN", "netIPv4StatusEnabledWAN");
+    private static final Set<String> IP6_STATUSES = Set.of("netIPv6StatusDisabled", "netIPv6StatusUnmanaged",
+            "netIPv6StatusL2Only", "netIPv6StatusEnabledLAN", "netIPv6StatusEnabledWAN");
+    private static final Set<String> IP6_METHODS = Set.of("netIPv6MethodAuto", "netIPv6MethodDhcp",
+            "netIPv6MethodManual", "netIPv6MethodShared");
     private static final String NET_INTERFACE_PREFIX = "net.interface.";
     private static final String NET_CONFIG_INFIX = ".config.";
 
@@ -272,6 +278,12 @@ public class NetworkConfigurationRestService {
         case "ip4.prefix" -> rangeProblem(value, 32, "an IPv4 prefix");
         case "ip6.prefix" -> rangeProblem(value, 128, "an IPv6 prefix");
         case "ip4.mtu", "ip6.mtu" -> rangeProblem(value, 65535, "an MTU");
+        case "ip4.status" -> optionProblem(value, IP4_STATUSES);
+        case "ip6.status" -> optionProblem(value, IP6_STATUSES);
+        case "ip6.address.method" -> optionProblem(value, IP6_METHODS);
+        case "vlan.id" -> rangeProblem(value, 4094, "a VLAN id");
+        case "vlan.parent" -> value instanceof String parent && !parent.isBlank() ? null
+                : "expected a parent interface name";
         default -> null;
         };
     }
@@ -289,6 +301,12 @@ public class NetworkConfigurationRestService {
         } catch (UnknownHostException unparseable) {
             return "expected " + expected;
         }
+    }
+
+    // The provider maps an unknown name to UNKNOWN or throws inside the asynchronous NM write.
+    private static String optionProblem(Object value, Set<String> options) {
+        return value instanceof String text && options.contains(text) ? null
+                : "expected one of " + options.stream().sorted().collect(Collectors.toList());
     }
 
     private static String rangeProblem(Object value, int maximum, String expected) {

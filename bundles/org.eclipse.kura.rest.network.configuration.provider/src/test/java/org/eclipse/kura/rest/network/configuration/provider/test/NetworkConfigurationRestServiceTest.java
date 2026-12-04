@@ -326,7 +326,10 @@ public class NetworkConfigurationRestServiceTest {
     @ValueSource(strings = { "ip4.address|STRING|999.1.2.3", "ip4.address|STRING|kura.local", "ip4.address|STRING|2001:db8::1",
             "ip4.gateway|STRING|999.1.2.1", "ip4.prefix|SHORT|33", "ip4.prefix|STRING|24", "ip4.prefix|DOUBLE|24.5",
             "ip6.address|STRING|gggg::1", "ip6.address|STRING|192.0.2.9", "ip6.gateway|STRING|gggg::1",
-            "ip6.prefix|SHORT|129", "ip4.mtu|INTEGER|70000", "ip6.mtu|INTEGER|-1" })
+            "ip6.prefix|SHORT|129", "ip4.mtu|INTEGER|70000", "ip6.mtu|INTEGER|-1", "ip4.status|STRING|netIPv4StatusBogus",
+            "ip4.status|STRING|netIPv6StatusEnabledLAN", "ip6.status|STRING|enabledWAN", "ip6.status|STRING| ",
+            "ip6.address.method|STRING|netIPv6MethodStatic", "vlan.id|INTEGER|4095", "vlan.id|STRING|10",
+            "vlan.parent|STRING| " })
     public void rejectsInterfaceValuesTheProviderCouldNotApply(String spec) throws KuraException {
         givenMockNetworkConfigurationService();
         String[] property = spec.split("\\|");
@@ -354,6 +357,10 @@ public class NetworkConfigurationRestServiceTest {
         values.put("net.interface.eth0.config.ip6.gateway", typed("STRING", "fe80::1"));
         values.put("net.interface.eth0.config.ip4.mtu", typed("INTEGER", "1500"));
         values.put("net.interface.eth0.config.ip4.status", typed("STRING", "netIPv4StatusEnabledLAN"));
+        values.put("net.interface.eth0.config.ip6.status", typed("STRING", "netIPv6StatusEnabledLAN"));
+        values.put("net.interface.eth0.config.ip6.address.method", typed("STRING", "netIPv6MethodAuto"));
+        values.put("net.interface.eth1.config.vlan.id", typed("INTEGER", "100"));
+        values.put("net.interface.eth1.config.vlan.parent", typed("STRING", "eth0"));
 
         whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
                 networkUpdateWithInterfaceValues(values));
