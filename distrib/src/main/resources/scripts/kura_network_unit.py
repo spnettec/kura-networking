@@ -9,7 +9,9 @@ import stat
 import sys
 import tempfile
 
-LEGACY_SHA256 = 'eb1079ba9bc662b196ef873cfc860cc1b53ab3b50813c2ee4437352c4cd65b18'
+# Reviewed predecessor drop-ins that an upgrade may replace without explicit review.
+LEGACY_SHA256 = ('eb1079ba9bc662b196ef873cfc860cc1b53ab3b50813c2ee4437352c4cd65b18',
+                '06589b8dede5926f63d760ec0a94a51aa6ef6ce6ddffee1c78dfcf978ec30473')
 
 
 def main(action):
@@ -40,7 +42,7 @@ def main(action):
                 or value.st_nlink != 1 or stat.S_IMODE(value.st_mode) != 0o644 or value.st_size > 4096):
             raise RuntimeError('Unsafe networking service drop-in')
         current = target.read_bytes()
-        if current != expected and (action != 'upgrade' or sha256(current).hexdigest() != LEGACY_SHA256):
+        if current != expected and (action != 'upgrade' or sha256(current).hexdigest() not in LEGACY_SHA256):
             raise RuntimeError('Modified networking service drop-in requires explicit review')
     if action == 'check' or (action == 'install' and exists) or (action == 'remove' and not exists):
         return
