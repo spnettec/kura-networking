@@ -322,6 +322,80 @@ public class NetworkConfigurationRestServiceTest {
         Mockito.verify(configurationService, Mockito.never()).snapshot();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = { "ip4.address|STRING|999.1.2.3", "ip4.address|STRING|kura.local", "ip4.address|STRING|2001:db8::1",
+            "ip4.gateway|STRING|999.1.2.1", "ip4.prefix|SHORT|33", "ip4.prefix|STRING|24", "ip4.prefix|DOUBLE|24.5",
+            "ip6.address|STRING|gggg::1", "ip6.address|STRING|192.0.2.9", "ip6.gateway|STRING|gggg::1",
+            "ip6.prefix|SHORT|129", "ip4.mtu|INTEGER|70000", "ip6.mtu|INTEGER|-1" })
+    public void rejectsInterfaceValuesTheProviderCouldNotApply(String spec) throws KuraException {
+        givenMockNetworkConfigurationService();
+        String[] property = spec.split("\\|");
+        Map<String, Object> values = Map.of("net.interface.eth0.config." + property[0], typed(property[1], property[2]));
+
+        whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                networkUpdateWithInterfaceValues(values));
+
+        thenResponseCodeIs(400);
+        Mockito.verify(configurationService, Mockito.never())
+                .updateConfigurations(ArgumentMatchers.anyList(), ArgumentMatchers.anyBoolean());
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
+    @Test
+    public void preservesValidInterfaceValuesIncludingEmptyGatewayAndHostnameFreeLiterals() throws KuraException {
+        givenMockNetworkConfigurationService();
+        givenMockUpdateConfiguration();
+        Map<String, Object> values = new java.util.LinkedHashMap<>();
+        values.put("net.interface.eth0.config.ip4.address", typed("STRING", "192.0.2.9"));
+        values.put("net.interface.eth0.config.ip4.prefix", typed("SHORT", "24"));
+        values.put("net.interface.eth0.config.ip4.gateway", typed("STRING", ""));
+        values.put("net.interface.eth0.config.ip6.address", typed("STRING", "2001:db8::1"));
+        values.put("net.interface.eth0.config.ip6.prefix", typed("SHORT", "64"));
+        values.put("net.interface.eth0.config.ip6.gateway", typed("STRING", "fe80::1"));
+        values.put("net.interface.eth0.config.ip4.mtu", typed("INTEGER", "1500"));
+        values.put("net.interface.eth0.config.ip4.status", typed("STRING", "netIPv4StatusEnabledLAN"));
+
+        whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                networkUpdateWithInterfaceValues(values));
+
+        thenRequestSucceeds();
+        values.forEach((key, value) -> thenValueIsUpdated(NETWORK_CONF_SERVICE_PID, key, value));
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
+    private static Object typed(String type, String text) {
+        return switch (type) {
+        case "SHORT" -> Short.valueOf(text);
+        case "INTEGER" -> Integer.valueOf(text);
+        case "DOUBLE" -> Double.valueOf(text);
+        default -> text;
+        };
+    }
+
+    private String networkUpdateWithInterfaceValues(Map<String, Object> values) {
+        var request = JsonParser.parseString(RestNetworkConfigurationJson.NETWORK_CONFIGURATION_UPDATE_REQUEST)
+                .getAsJsonObject();
+        request.addProperty("takeSnapshot", true);
+        var network = request.getAsJsonArray("configs").get(0).getAsJsonObject();
+        network.getAsJsonObject("properties").entrySet().clear();
+        var properties = network.getAsJsonObject("properties");
+        values.forEach((key, value) -> {
+            var property = new JsonObject();
+            if (value instanceof Short || value instanceof Integer) {
+                property.addProperty("type", value instanceof Short ? "SHORT" : "INTEGER");
+                property.addProperty("value", (Number) value);
+            } else if (value instanceof Double) {
+                property.addProperty("type", "DOUBLE");
+                property.addProperty("value", (Number) value);
+            } else {
+                property.addProperty("type", "STRING");
+                property.addProperty("value", (String) value);
+            }
+            properties.add(key, property);
+        });
+        return request.toString();
+    }
+
     @Test
     public void shouldReturnEmptyArray() throws KuraException {
         givenMockUpdateConfiguration();

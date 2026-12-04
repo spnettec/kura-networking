@@ -31,7 +31,13 @@ import org.eclipse.kura.KuraException;
 import org.eclipse.kura.configuration.ComponentConfiguration;
 import org.eclipse.kura.configuration.ConfigurationService;
 import org.eclipse.kura.core.configuration.ComponentConfigurationImpl;
+import java.math.BigInteger;
+import java.net.UnknownHostException;
+import java.util.function.Predicate;
 import org.eclipse.kura.core.net.FirewallConfigurationIPv6;
+import org.eclipse.kura.net.IP4Address;
+import org.eclipse.kura.net.IP6Address;
+import org.eclipse.kura.net.IPAddress;
 import org.eclipse.kura.crypto.CryptoService;
 import org.eclipse.kura.net.firewall.FirewallConfiguration;
 import org.eclipse.kura.request.handler.jaxrs.DefaultExceptionHandler;
@@ -187,6 +193,7 @@ public class NetworkConfigurationRestService {
             });
         }
         failureHandler.checkStatus();
+        updates.forEach(NetworkConfigurationRestService::validateNetworkInterfaceValues);
         updates.forEach(NetworkConfigurationRestService::validateFirewallRules);
         if (!updates.isEmpty()) {
             final List<ComponentConfiguration> configurations = new ArrayList<>();
@@ -228,6 +235,72 @@ public class NetworkConfigurationRestService {
                         (property.endsWith(".nat") ? "Malformed NAT rules in " : "Malformed firewall rules in ") + property);
             }
         }
+    }
+
+    private static final String NET_INTERFACE_PREFIX = "net.interface.";
+    private static final String NET_CONFIG_INFIX = ".config.";
+
+    /**
+     * The NetworkManager provider hands address literals to NetworkManager asynchronously, so a
+     * value it cannot apply is acknowledged and persisted while the running profile keeps the
+     * previous state. Require strict literals and in-range numbers before anything is written.
+     */
+    private static void validateNetworkInterfaceValues(String pid, Map<String, Object> properties) {
+        if (!NETWORK_CONFIGURATION_SERVICE_PID.equals(pid)) {
+            return;
+        }
+        for (Map.Entry<String, Object> entry : properties.entrySet()) {
+            String key = entry.getKey();
+            int infix = key.startsWith(NET_INTERFACE_PREFIX)
+                    ? key.indexOf(NET_CONFIG_INFIX, NET_INTERFACE_PREFIX.length())
+                    : -1;
+            if (infix < 0) {
+                continue;
+            }
+            String problem = networkValueProblem(key.substring(infix + NET_CONFIG_INFIX.length()), entry.getValue());
+            if (problem != null) {
+                throw DefaultExceptionHandler.buildWebApplicationException(Status.BAD_REQUEST,
+                        "Malformed network value for " + key + ": " + problem);
+            }
+        }
+    }
+
+    private static String networkValueProblem(String property, Object value) {
+        return switch (property) {
+        case "ip4.address", "ip4.gateway" -> literalProblem(value, IP4Address.class::isInstance, "an IPv4 address");
+        case "ip6.address", "ip6.gateway" -> literalProblem(value, IP6Address.class::isInstance, "an IPv6 address");
+        case "ip4.prefix" -> rangeProblem(value, 32, "an IPv4 prefix");
+        case "ip6.prefix" -> rangeProblem(value, 128, "an IPv6 prefix");
+        case "ip4.mtu", "ip6.mtu" -> rangeProblem(value, 65535, "an MTU");
+        default -> null;
+        };
+    }
+
+    // An empty address or gateway is the regular shape of a DHCP or unnumbered interface.
+    private static String literalProblem(Object value, Predicate<IPAddress> family, String expected) {
+        if (!(value instanceof String text)) {
+            return "expected " + expected;
+        }
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            return family.test(IPAddress.parseHostAddress(text)) ? null : "expected " + expected;
+        } catch (UnknownHostException unparseable) {
+            return "expected " + expected;
+        }
+    }
+
+    private static String rangeProblem(Object value, int maximum, String expected) {
+        long number;
+        if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
+            number = ((Number) value).longValue();
+        } else if (value instanceof BigInteger big) {
+            number = big.longValue();
+        } else {
+            return "expected " + expected + " between 0 and " + maximum;
+        }
+        return number < 0 || number > maximum ? "expected " + expected + " between 0 and " + maximum : null;
     }
 
     private static boolean rowsParseLosslessly(String pid, String property, String rules) {
