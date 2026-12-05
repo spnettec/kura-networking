@@ -303,6 +303,12 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
         if (confirmed == null) {
             // Never stop the LAN services on an unreadable mirror; the periodic monitor ticks retry.
             logger.info("Network owned by the Agent: DHCP/DNS services wait for the confirmed network configuration");
+            if (!this.dhcpServerMonitor.isRunning()) {
+                this.dhcpServerMonitor.start();
+            }
+            if (!this.dnsServerMonitor.isRunning()) {
+                this.dnsServerMonitor.start();
+            }
             return;
         }
         if (confirmed.equals(this.ownedConfirmed)) {

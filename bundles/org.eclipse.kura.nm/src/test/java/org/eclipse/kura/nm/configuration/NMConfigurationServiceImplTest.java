@@ -117,11 +117,15 @@ public class NMConfigurationServiceImplTest {
             this.posted.set(false);Mockito.clearInvocations(this.nmDbusConnector,this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
             java.nio.file.Files.createDirectories(home.resolve("framework"));java.nio.file.Files.writeString(home.resolve("framework/network-owner-agent"),"explicit-fixture-owner");
             Map<String,Object> proposal=natProperties(false);proposal.put("net.interface.lan0.config.ip4.address","192.0.2.40");
-            // No confirmed configuration is readable yet: the mirror proposal writes nothing, touches no
-            // monitor and leaves the cache alone, so the LAN services are never stopped by mistake.
+            // No confirmed configuration is readable yet: the mirror proposal writes nothing, never
+            // stops or reconfigures a monitor and leaves the cache alone, so the LAN services are
+            // never stopped by mistake; the monitors only start so that their ticks keep retrying.
             this.networkConfigurationService.update(proposal);
             Mockito.verify(this.nmDbusConnector,Mockito.never()).asyncApply(any());
-            Mockito.verifyNoInteractions(this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
+            Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).stop();Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).clear();
+            Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).stop();Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).clear();
+            Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).setManagedConfiguration(any());
+            Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).setNetworkProperties(any());
             assertEquals(original,this.networkConfigurationService.getConfiguration().getConfigurationProperties());assertFalse(this.posted.get());
         } finally {if(previous==null)System.clearProperty("kura.home");else System.setProperty("kura.home",previous);}
     }

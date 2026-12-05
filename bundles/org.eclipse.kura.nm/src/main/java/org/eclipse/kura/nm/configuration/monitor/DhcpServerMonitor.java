@@ -86,6 +86,7 @@ public class DhcpServerMonitor {
     private Runnable ownedRefresh;
     /** Under Agent ownership the periodic tick first re-reads the confirmed network configuration. */
     public void setOwnedRefresh(Runnable refresh) {this.ownedRefresh = refresh;}
+    public boolean isRunning() {return this.handle != null && !this.handle.isCancelled();}
     private boolean servicesPermitted() {
         return !org.eclipse.kura.nm.NetworkOwnership.isAgentOwned() || this.managedClient != null;
     }
