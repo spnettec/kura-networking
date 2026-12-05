@@ -194,6 +194,9 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
         this.dhcpServerMonitor = new DhcpServerMonitor(this.commandExecutorService);
         this.dnsServerMonitor = new DnsServerMonitor(this.commandExecutorService, this.dnsServer::get,
                 this.nmDbusConnector);
+        this.dhcpServerMonitor.setOwnedRefresh(this::updateOwnedServices);
+        this.dnsServerMonitor.setOwnedRefresh(this::updateOwnedServices);
+        this.ownedConfirmed = null;
 
         if (Objects.nonNull(this.nmDbusConnector)) {
             try {
@@ -250,23 +253,64 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
     }
     public synchronized void update(Map<String, Object> receivedProperties) {
         if(org.eclipse.kura.nm.NetworkOwnership.isAgentOwned()){
-            // The Agent owns NetworkManager and firewall writes. Core still owns the DHCP and
-            // DNS server daemons and restores them from the registered configuration, so a
-            // taken-over gateway keeps serving its LAN after a real boot (R297, option A).
-            updateOwnedServices(receivedProperties);
+            // The Agent owns NetworkManager and firewall writes, and the network PID is an
+            // external PID whose Config Admin view is only a mirror. Core still owns the DHCP
+            // and DNS server daemons and restores them from the Agent-confirmed configuration,
+            // so a taken-over gateway keeps serving its LAN after a real boot (R297, option A).
+            updateOwnedServices();
             return;
         }
         try(var lease=org.eclipse.kura.nm.NetworkOwnership.enterLegacy()){updateLegacy(receivedProperties);}
         catch(org.eclipse.kura.nm.NetworkOwnership.Refused e){logger.warn("Network update refused: {}",e.getMessage());}
     }
-    private void updateOwnedServices(Map<String, Object> receivedProperties) {
-        logger.info("Update NetworkConfigurationService (network owned by the Agent; DHCP/DNS services only)...");
-        if (receivedProperties == null) {
-            logger.debug("Received null properties...");
-            return;
+    private volatile org.eclipse.kura.configuration.ConfigurationRevisionService configurationRevisions;
+    private Map<String, Object> ownedConfirmed;
+
+    public void setConfigurationRevisionService(org.eclipse.kura.configuration.ConfigurationRevisionService revisions) {
+        this.configurationRevisions = revisions;
+    }
+
+    public void unsetConfigurationRevisionService(org.eclipse.kura.configuration.ConfigurationRevisionService revisions) {
+        if (this.configurationRevisions == revisions) {
+            this.configurationRevisions = null;
+        }
+    }
+
+    /** The Agent-confirmed network configuration, or null while it is not readable yet. */
+    private Map<String, Object> confirmedOwnedProperties() {
+        org.eclipse.kura.configuration.ConfigurationRevisionService revisions = this.configurationRevisions;
+        if (revisions == null) {
+            return null;
         }
         try {
-            final Map<String, Object> modifiedProps = migrateModemConfigs(receivedProperties);
+            ComponentConfiguration confirmed = revisions
+                    .readExternalConfirmedConfiguration(NetworkConfigurationServiceCommon.PID);
+            if (confirmed == null || confirmed.getConfigurationProperties() == null) {
+                return null;
+            }
+            return new HashMap<>(confirmed.getConfigurationProperties());
+        } catch (KuraException | RuntimeException e) {
+            logger.info("Agent-confirmed network configuration is not readable yet: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private void updateOwnedServices() {
+        if (!org.eclipse.kura.nm.NetworkOwnership.isAgentOwned()) {
+            return;
+        }
+        final Map<String, Object> confirmed = confirmedOwnedProperties();
+        if (confirmed == null) {
+            // Never stop the LAN services on an unreadable mirror; the periodic monitor ticks retry.
+            logger.info("Network owned by the Agent: DHCP/DNS services wait for the confirmed network configuration");
+            return;
+        }
+        if (confirmed.equals(this.ownedConfirmed)) {
+            return;
+        }
+        logger.info("Update NetworkConfigurationService (network owned by the Agent; DHCP/DNS services only)...");
+        try {
+            final Map<String, Object> modifiedProps = migrateModemConfigs(new HashMap<>(confirmed));
             final Set<String> interfaces = NetworkConfigurationServiceCommon
                     .getNetworkInterfaceNamesInConfig(modifiedProps);
 
@@ -286,11 +330,13 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
 
             this.dhcpServerMonitor.start();
             this.dnsServerMonitor.start();
+            this.ownedConfirmed = confirmed;
         } catch (KuraException e) {
             logger.error("Failed to restore the DHCP/DNS server services of the agent-owned network", e);
         }
         logger.info("Update NetworkConfigurationService (services only)... Done.");
     }
+
     private void updateLegacy(Map<String, Object> receivedProperties) {
         logger.info("Update NetworkConfigurationService...");
         if (receivedProperties == null) {

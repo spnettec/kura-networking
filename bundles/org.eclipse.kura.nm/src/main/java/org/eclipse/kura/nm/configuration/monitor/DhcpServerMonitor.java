@@ -83,6 +83,9 @@ public class DhcpServerMonitor {
     }
 
     /** Legacy per-interface file writers stay suppressed under Agent ownership; only the managed (typed broker) daemon is restored. */
+    private Runnable ownedRefresh;
+    /** Under Agent ownership the periodic tick first re-reads the confirmed network configuration. */
+    public void setOwnedRefresh(Runnable refresh) {this.ownedRefresh = refresh;}
     private boolean servicesPermitted() {
         return !org.eclipse.kura.nm.NetworkOwnership.isAgentOwned() || this.managedClient != null;
     }
@@ -97,7 +100,7 @@ public class DhcpServerMonitor {
         }
     }
 
-    private void monitor() {if(servicesPermitted()){monitorLegacy();}}
+    private void monitor() {if(this.ownedRefresh!=null && org.eclipse.kura.nm.NetworkOwnership.isAgentOwned()){this.ownedRefresh.run();} if(servicesPermitted()){monitorLegacy();}}
     private void monitorLegacy() {
         if (this.managedClient != null) {
             List<InterfaceConfiguration> desired = this.managedConfiguration;

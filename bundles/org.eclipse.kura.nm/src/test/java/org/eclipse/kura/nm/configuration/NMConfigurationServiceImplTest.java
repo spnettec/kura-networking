@@ -107,7 +107,7 @@ public class NMConfigurationServiceImplTest {
     private KeystoreService keystoreService = mock(KeystoreService.class);
 
     @Test
-    void persistentNetworkOwnerRefusesLegacyNetworkWritesButRestoresServiceMonitors() throws Exception {
+    void persistentNetworkOwnerIgnoresTheConfigAdminMirrorUntilTheConfirmedConfigurationIsReadable() throws Exception {
         String previous=System.getProperty("kura.home");
         java.nio.file.Path home=java.nio.file.Files.createTempDirectory("nm-owner-guard-");
         try {
@@ -117,18 +117,45 @@ public class NMConfigurationServiceImplTest {
             this.posted.set(false);Mockito.clearInvocations(this.nmDbusConnector,this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
             java.nio.file.Files.createDirectories(home.resolve("framework"));java.nio.file.Files.writeString(home.resolve("framework/network-owner-agent"),"explicit-fixture-owner");
             Map<String,Object> proposal=natProperties(false);proposal.put("net.interface.lan0.config.ip4.address","192.0.2.40");
+            // No confirmed configuration is readable yet: the mirror proposal writes nothing, touches no
+            // monitor and leaves the cache alone, so the LAN services are never stopped by mistake.
             this.networkConfigurationService.update(proposal);
-            // R297 option A: NetworkManager writes and the network change event stay refused ...
             Mockito.verify(this.nmDbusConnector,Mockito.never()).asyncApply(any());
-            assertFalse(this.posted.get());
-            // ... while Core still restores its own DHCP/DNS server daemons from the registered configuration.
+            Mockito.verifyNoInteractions(this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
+            assertEquals(original,this.networkConfigurationService.getConfiguration().getConfigurationProperties());assertFalse(this.posted.get());
+        } finally {if(previous==null)System.clearProperty("kura.home");else System.setProperty("kura.home",previous);}
+    }
+
+    @Test
+    void persistentNetworkOwnerRestoresServiceMonitorsFromTheConfirmedConfigurationOnly() throws Exception {
+        String previous=System.getProperty("kura.home");
+        java.nio.file.Path home=java.nio.file.Files.createTempDirectory("nm-owner-guard-");
+        try {
+            System.setProperty("kura.home",home.toString());
+            givenNetworkConfigurationService();this.properties.putAll(natProperties(false));whenServiceIsActivated();
+            java.nio.file.Files.createDirectories(home.resolve("framework"));java.nio.file.Files.writeString(home.resolve("framework/network-owner-agent"),"explicit-fixture-owner");
+            Map<String,Object> confirmedProperties=natProperties(false);confirmedProperties.put("net.interface.lan0.config.ip4.address","192.0.2.40");
+            ComponentConfiguration confirmed=mock(ComponentConfiguration.class);
+            when(confirmed.getConfigurationProperties()).thenReturn(confirmedProperties);
+            org.eclipse.kura.configuration.ConfigurationRevisionService revisions=mock(org.eclipse.kura.configuration.ConfigurationRevisionService.class);
+            when(revisions.readExternalConfirmedConfiguration(any())).thenReturn(confirmed);
+            this.posted.set(false);Mockito.clearInvocations(this.nmDbusConnector,this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
+            // R297 option A: the Agent-confirmed configuration drives only the DHCP/DNS services ...
+            this.networkConfigurationService.setConfigurationRevisionService(revisions);
+            this.networkConfigurationService.update(confirmedProperties);
             Mockito.verify(this.dhcpMonitors.constructed().get(0)).clear();
             Mockito.verify(this.dhcpMonitors.constructed().get(0)).start();
             Mockito.verify(this.dnsMonitors.constructed().get(0)).clear();
             Mockito.verify(this.dnsMonitors.constructed().get(0)).setNetworkProperties(any());
             Mockito.verify(this.dnsMonitors.constructed().get(0)).start();
             assertEquals("192.0.2.40",this.networkConfigurationService.getConfiguration().getConfigurationProperties().get("net.interface.lan0.config.ip4.address"));
-            assertFalse(this.networkConfigurationService.getConfiguration().getConfigurationProperties().equals(original));
+            // ... while NetworkManager writes and the network change event stay refused, and an unchanged
+            // confirmed configuration is not re-applied on the periodic tick.
+            Mockito.verify(this.nmDbusConnector,Mockito.never()).asyncApply(any());
+            assertFalse(this.posted.get());
+            Mockito.clearInvocations(this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
+            this.networkConfigurationService.update(confirmedProperties);
+            Mockito.verifyNoInteractions(this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
         } finally {if(previous==null)System.clearProperty("kura.home");else System.setProperty("kura.home",previous);}
     }
 
