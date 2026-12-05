@@ -145,7 +145,8 @@ public class DnsServerMonitor {
     }
 
     private void monitorDnsServerStatus() {
-        NetworkOwnership.runLegacy(this::monitorDnsServerStatusLegacy);
+        // The DNS server daemon belongs to Core under Agent ownership too (R297, option A).
+        monitorDnsServerStatusLegacy();
     }
 
     private void monitorDnsServerStatusLegacy() {

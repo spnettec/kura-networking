@@ -249,8 +249,47 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
         }
     }
     public synchronized void update(Map<String, Object> receivedProperties) {
+        if(org.eclipse.kura.nm.NetworkOwnership.isAgentOwned()){
+            // The Agent owns NetworkManager and firewall writes. Core still owns the DHCP and
+            // DNS server daemons and restores them from the registered configuration, so a
+            // taken-over gateway keeps serving its LAN after a real boot (R297, option A).
+            updateOwnedServices(receivedProperties);
+            return;
+        }
         try(var lease=org.eclipse.kura.nm.NetworkOwnership.enterLegacy()){updateLegacy(receivedProperties);}
         catch(org.eclipse.kura.nm.NetworkOwnership.Refused e){logger.warn("Network update refused: {}",e.getMessage());}
+    }
+    private void updateOwnedServices(Map<String, Object> receivedProperties) {
+        logger.info("Update NetworkConfigurationService (network owned by the Agent; DHCP/DNS services only)...");
+        if (receivedProperties == null) {
+            logger.debug("Received null properties...");
+            return;
+        }
+        try {
+            final Map<String, Object> modifiedProps = migrateModemConfigs(receivedProperties);
+            final Set<String> interfaces = NetworkConfigurationServiceCommon
+                    .getNetworkInterfaceNamesInConfig(modifiedProps);
+
+            this.dhcpServerMonitor.stop();
+            this.dhcpServerMonitor.clear();
+            this.dnsServerMonitor.stop();
+            this.dnsServerMonitor.clear();
+
+            mergeNetworkConfigurationProperties(modifiedProps, this.networkProperties.getProperties());
+            this.networkProperties = new NetworkProperties(
+                    discardModifiedNetworkInterfaces(new HashMap<>(modifiedProps)));
+            decryptAndConvertPasswordProperties(modifiedProps);
+            decryptAndConvertCertificatesProperties(modifiedProps, interfaces);
+
+            writeDhcpServerConfiguration(interfaces);
+            this.dnsServerMonitor.setNetworkProperties(this.networkProperties);
+
+            this.dhcpServerMonitor.start();
+            this.dnsServerMonitor.start();
+        } catch (KuraException e) {
+            logger.error("Failed to restore the DHCP/DNS server services of the agent-owned network", e);
+        }
+        logger.info("Update NetworkConfigurationService (services only)... Done.");
     }
     private void updateLegacy(Map<String, Object> receivedProperties) {
         logger.info("Update NetworkConfigurationService...");

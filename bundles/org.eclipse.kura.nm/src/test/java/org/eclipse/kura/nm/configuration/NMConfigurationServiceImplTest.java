@@ -107,7 +107,7 @@ public class NMConfigurationServiceImplTest {
     private KeystoreService keystoreService = mock(KeystoreService.class);
 
     @Test
-    void persistentNetworkOwnerRefusesOrdinaryLegacyWritesBeforeCacheOrMonitorChanges() throws Exception {
+    void persistentNetworkOwnerRefusesLegacyNetworkWritesButRestoresServiceMonitors() throws Exception {
         String previous=System.getProperty("kura.home");
         java.nio.file.Path home=java.nio.file.Files.createTempDirectory("nm-owner-guard-");
         try {
@@ -118,9 +118,17 @@ public class NMConfigurationServiceImplTest {
             java.nio.file.Files.createDirectories(home.resolve("framework"));java.nio.file.Files.writeString(home.resolve("framework/network-owner-agent"),"explicit-fixture-owner");
             Map<String,Object> proposal=natProperties(false);proposal.put("net.interface.lan0.config.ip4.address","192.0.2.40");
             this.networkConfigurationService.update(proposal);
+            // R297 option A: NetworkManager writes and the network change event stay refused ...
             Mockito.verify(this.nmDbusConnector,Mockito.never()).asyncApply(any());
-            Mockito.verifyNoInteractions(this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
-            assertEquals(original,this.networkConfigurationService.getConfiguration().getConfigurationProperties());assertFalse(this.posted.get());
+            assertFalse(this.posted.get());
+            // ... while Core still restores its own DHCP/DNS server daemons from the registered configuration.
+            Mockito.verify(this.dhcpMonitors.constructed().get(0)).clear();
+            Mockito.verify(this.dhcpMonitors.constructed().get(0)).start();
+            Mockito.verify(this.dnsMonitors.constructed().get(0)).clear();
+            Mockito.verify(this.dnsMonitors.constructed().get(0)).setNetworkProperties(any());
+            Mockito.verify(this.dnsMonitors.constructed().get(0)).start();
+            assertEquals("192.0.2.40",this.networkConfigurationService.getConfiguration().getConfigurationProperties().get("net.interface.lan0.config.ip4.address"));
+            assertFalse(this.networkConfigurationService.getConfiguration().getConfigurationProperties().equals(original));
         } finally {if(previous==null)System.clearProperty("kura.home");else System.setProperty("kura.home",previous);}
     }
 

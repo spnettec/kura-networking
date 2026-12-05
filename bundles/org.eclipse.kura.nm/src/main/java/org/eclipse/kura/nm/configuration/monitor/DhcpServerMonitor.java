@@ -82,7 +82,11 @@ public class DhcpServerMonitor {
         this.managedConfiguration = null;
     }
 
-    public void disable(String interfaceName) {org.eclipse.kura.nm.NetworkOwnership.runLegacy(()->disableLegacy(interfaceName));}
+    /** Legacy per-interface file writers stay suppressed under Agent ownership; only the managed (typed broker) daemon is restored. */
+    private boolean servicesPermitted() {
+        return !org.eclipse.kura.nm.NetworkOwnership.isAgentOwned() || this.managedClient != null;
+    }
+    public void disable(String interfaceName) {if(servicesPermitted()){disableLegacy(interfaceName);}}
     private void disableLegacy(String interfaceName) {
         try {
             if (this.dhcpServerManager.isRunning(interfaceName)) {
@@ -93,7 +97,7 @@ public class DhcpServerMonitor {
         }
     }
 
-    private void monitor() {org.eclipse.kura.nm.NetworkOwnership.runLegacy(this::monitorLegacy);}
+    private void monitor() {if(servicesPermitted()){monitorLegacy();}}
     private void monitorLegacy() {
         if (this.managedClient != null) {
             List<InterfaceConfiguration> desired = this.managedConfiguration;
