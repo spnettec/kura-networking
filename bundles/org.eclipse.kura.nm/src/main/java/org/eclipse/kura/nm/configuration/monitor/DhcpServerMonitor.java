@@ -87,6 +87,8 @@ public class DhcpServerMonitor {
     /** Under Agent ownership the periodic tick first re-reads the confirmed network configuration. */
     public void setOwnedRefresh(Runnable refresh) {this.ownedRefresh = refresh;}
     public boolean isRunning() {return this.handle != null && !this.handle.isCancelled();}
+    /** Reconcile on the monitor thread without waiting for the next tick. */
+    public void reconcileSoon() {if (isRunning()) {this.worker.execute(this::monitorLegacy);}}
     private boolean servicesPermitted() {
         return !org.eclipse.kura.nm.NetworkOwnership.isAgentOwned() || this.managedClient != null;
     }

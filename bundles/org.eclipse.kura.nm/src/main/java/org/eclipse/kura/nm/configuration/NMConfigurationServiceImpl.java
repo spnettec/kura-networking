@@ -276,6 +276,15 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
         }
     }
 
+    private void ensureOwnedMonitors() {
+        if (!this.dhcpServerMonitor.isRunning()) {
+            this.dhcpServerMonitor.start();
+        }
+        if (!this.dnsServerMonitor.isRunning()) {
+            this.dnsServerMonitor.start();
+        }
+    }
+
     /** The Agent-confirmed network configuration, or null while it is not readable yet. */
     private Map<String, Object> confirmedOwnedProperties() {
         org.eclipse.kura.configuration.ConfigurationRevisionService revisions = this.configurationRevisions;
@@ -303,12 +312,7 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
         if (confirmed == null) {
             // Never stop the LAN services on an unreadable mirror; the periodic monitor ticks retry.
             logger.info("Network owned by the Agent: DHCP/DNS services wait for the confirmed network configuration");
-            if (!this.dhcpServerMonitor.isRunning()) {
-                this.dhcpServerMonitor.start();
-            }
-            if (!this.dnsServerMonitor.isRunning()) {
-                this.dnsServerMonitor.start();
-            }
+            ensureOwnedMonitors();
             return;
         }
         if (confirmed.equals(this.ownedConfirmed)) {
@@ -320,22 +324,19 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
             final Set<String> interfaces = NetworkConfigurationServiceCommon
                     .getNetworkInterfaceNamesInConfig(modifiedProps);
 
-            this.dhcpServerMonitor.stop();
-            this.dhcpServerMonitor.clear();
-            this.dnsServerMonitor.stop();
-            this.dnsServerMonitor.clear();
-
             mergeNetworkConfigurationProperties(modifiedProps, this.networkProperties.getProperties());
             this.networkProperties = new NetworkProperties(
                     discardModifiedNetworkInterfaces(new HashMap<>(modifiedProps)));
             decryptAndConvertPasswordProperties(modifiedProps);
             decryptAndConvertCertificatesProperties(modifiedProps, interfaces);
 
+            // The monitors keep running and pick the new configuration up on their own threads:
+            // stopping them here would await a tick that is itself waiting for this lock.
             writeDhcpServerConfiguration(interfaces);
             this.dnsServerMonitor.setNetworkProperties(this.networkProperties);
-
-            this.dhcpServerMonitor.start();
-            this.dnsServerMonitor.start();
+            ensureOwnedMonitors();
+            this.dhcpServerMonitor.reconcileSoon();
+            this.dnsServerMonitor.refreshSoon();
             this.ownedConfirmed = confirmed;
         } catch (KuraException e) {
             logger.error("Failed to restore the DHCP/DNS server services of the agent-owned network", e);

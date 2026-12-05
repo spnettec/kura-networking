@@ -148,6 +148,8 @@ public class DnsServerMonitor {
     /** Under Agent ownership the periodic tick first re-reads the confirmed network configuration. */
     public void setOwnedRefresh(Runnable refresh) {this.ownedRefresh = refresh;}
     public boolean isRunning() {return this.executor != null && !this.executor.isShutdown();}
+    /** Re-evaluate on the monitor thread without waiting for the next tick. */
+    public void refreshSoon() {if (isRunning()) {this.executor.execute(this::monitorDnsServerStatusLegacy);}}
 
     private void monitorDnsServerStatus() {
         // The DNS server daemon belongs to Core under Agent ownership too (R297, option A).

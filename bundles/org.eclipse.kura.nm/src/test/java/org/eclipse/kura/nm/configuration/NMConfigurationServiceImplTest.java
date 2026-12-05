@@ -124,7 +124,7 @@ public class NMConfigurationServiceImplTest {
             Mockito.verify(this.nmDbusConnector,Mockito.never()).asyncApply(any());
             Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).stop();Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).clear();
             Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).stop();Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).clear();
-            Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).setManagedConfiguration(any());
+            Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).putDhcpServerInterfaceConfiguration(any(), org.mockito.ArgumentMatchers.anyBoolean());
             Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).setNetworkProperties(any());
             assertEquals(original,this.networkConfigurationService.getConfiguration().getConfigurationProperties());assertFalse(this.posted.get());
         } finally {if(previous==null)System.clearProperty("kura.home");else System.setProperty("kura.home",previous);}
@@ -147,11 +147,15 @@ public class NMConfigurationServiceImplTest {
             // R297 option A: the Agent-confirmed configuration drives only the DHCP/DNS services ...
             this.networkConfigurationService.setConfigurationRevisionService(revisions);
             this.networkConfigurationService.update(confirmedProperties);
-            Mockito.verify(this.dhcpMonitors.constructed().get(0)).clear();
-            Mockito.verify(this.dhcpMonitors.constructed().get(0)).start();
-            Mockito.verify(this.dnsMonitors.constructed().get(0)).clear();
+            // The monitors are never stopped or cleared from the update thread (a tick may be waiting for
+            // the same lock); they receive the configuration and re-evaluate on their own threads.
+            Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).stop();Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).clear();
+            Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).stop();Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).clear();
+            // The mocked monitor reports no managed client, so the per-interface declaration is used.
+            Mockito.verify(this.dhcpMonitors.constructed().get(0)).putDhcpServerInterfaceConfiguration(org.mockito.ArgumentMatchers.eq("lan0"), org.mockito.ArgumentMatchers.anyBoolean());
+            Mockito.verify(this.dhcpMonitors.constructed().get(0)).reconcileSoon();
             Mockito.verify(this.dnsMonitors.constructed().get(0)).setNetworkProperties(any());
-            Mockito.verify(this.dnsMonitors.constructed().get(0)).start();
+            Mockito.verify(this.dnsMonitors.constructed().get(0)).refreshSoon();
             assertEquals("192.0.2.40",this.networkConfigurationService.getConfiguration().getConfigurationProperties().get("net.interface.lan0.config.ip4.address"));
             // ... while NetworkManager writes and the network change event stay refused, and an unchanged
             // confirmed configuration is not re-applied on the periodic tick.
@@ -159,7 +163,9 @@ public class NMConfigurationServiceImplTest {
             assertFalse(this.posted.get());
             Mockito.clearInvocations(this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
             this.networkConfigurationService.update(confirmedProperties);
-            Mockito.verifyNoInteractions(this.dhcpMonitors.constructed().get(0),this.dnsMonitors.constructed().get(0));
+            Mockito.verify(this.dhcpMonitors.constructed().get(0),Mockito.never()).reconcileSoon();
+            Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).setNetworkProperties(any());
+            Mockito.verify(this.dnsMonitors.constructed().get(0),Mockito.never()).refreshSoon();
         } finally {if(previous==null)System.clearProperty("kura.home");else System.setProperty("kura.home",previous);}
     }
 
