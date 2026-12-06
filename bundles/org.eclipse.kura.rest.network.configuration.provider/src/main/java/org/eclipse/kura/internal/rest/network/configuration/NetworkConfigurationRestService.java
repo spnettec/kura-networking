@@ -263,7 +263,10 @@ public class NetworkConfigurationRestService {
             if (infix < 0) {
                 continue;
             }
-            String problem = networkValueProblem(key.substring(infix + NET_CONFIG_INFIX.length()), entry.getValue());
+            String property = key.substring(infix + NET_CONFIG_INFIX.length());
+            String problem = networkValueProblem(property, entry.getValue(),
+                    familyHasNoAddress(properties, key.substring(0, infix + NET_CONFIG_INFIX.length()),
+                            property.startsWith("ip6.") ? "ip6" : "ip4"));
             if (problem != null) {
                 throw DefaultExceptionHandler.buildWebApplicationException(Status.BAD_REQUEST,
                         "Malformed network value for " + key + ": " + problem);
@@ -271,12 +274,24 @@ public class NetworkConfigurationRestService {
         }
     }
 
-    private static String networkValueProblem(String property, Object value) {
+    // The service's own read-back carries prefix -1 for an address family without an address
+    // (disabled, unmanaged, L2-only or a client). That is the provider's "no prefix" and has
+    // to be writable again, so a GET body can be changed and sent back otherwise unchanged.
+    // A family that names a static address still needs a real prefix.
+    private static boolean familyHasNoAddress(Map<String, Object> properties, String configPrefix, String family) {
+        Object status = properties.get(configPrefix + family + ".status");
+        boolean enabled = "netIPv4StatusEnabledLAN".equals(status) || "netIPv4StatusEnabledWAN".equals(status)
+                || "netIPv6StatusEnabledLAN".equals(status) || "netIPv6StatusEnabledWAN".equals(status);
+        Object address = properties.get(configPrefix + family + ".address");
+        return !enabled || address == null || address instanceof String text && text.isEmpty();
+    }
+
+    private static String networkValueProblem(String property, Object value, boolean prefixMayBeUnset) {
         return switch (property) {
         case "ip4.address", "ip4.gateway" -> literalProblem(value, IP4Address.class::isInstance, "an IPv4 address");
         case "ip6.address", "ip6.gateway" -> literalProblem(value, IP6Address.class::isInstance, "an IPv6 address");
-        case "ip4.prefix" -> rangeProblem(value, 32, "an IPv4 prefix");
-        case "ip6.prefix" -> rangeProblem(value, 128, "an IPv6 prefix");
+        case "ip4.prefix" -> rangeProblem(value, 32, "an IPv4 prefix", prefixMayBeUnset);
+        case "ip6.prefix" -> rangeProblem(value, 128, "an IPv6 prefix", prefixMayBeUnset);
         case "ip4.mtu", "ip6.mtu" -> rangeProblem(value, 65535, "an MTU");
         case "ip4.status" -> optionProblem(value, IP4_STATUSES);
         case "ip6.status" -> optionProblem(value, IP6_STATUSES);
@@ -310,6 +325,10 @@ public class NetworkConfigurationRestService {
     }
 
     private static String rangeProblem(Object value, int maximum, String expected) {
+        return rangeProblem(value, maximum, expected, false);
+    }
+
+    private static String rangeProblem(Object value, int maximum, String expected, boolean minusOneIsUnset) {
         long number;
         if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
             number = ((Number) value).longValue();
@@ -317,6 +336,9 @@ public class NetworkConfigurationRestService {
             number = big.longValue();
         } else {
             return "expected " + expected + " between 0 and " + maximum;
+        }
+        if (minusOneIsUnset && number == -1) {
+            return null;
         }
         return number < 0 || number > maximum ? "expected " + expected + " between 0 and " + maximum : null;
     }

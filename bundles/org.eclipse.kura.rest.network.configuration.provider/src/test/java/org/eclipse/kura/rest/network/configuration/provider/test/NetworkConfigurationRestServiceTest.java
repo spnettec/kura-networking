@@ -370,8 +370,54 @@ public class NetworkConfigurationRestServiceTest {
         Mockito.verify(configurationService, Mockito.never()).snapshot();
     }
 
+    @Test
+    public void writesBackTheUnsetPrefixOfAFamilyWithoutAnAddress() throws KuraException {
+        givenMockNetworkConfigurationService();
+        givenMockUpdateConfiguration();
+        // The shape of this service's own GET after any update: Kura materialises prefix -1
+        // for a disabled family and for a client that has no address yet.
+        Map<String, Object> values = new java.util.LinkedHashMap<>();
+        values.put("net.interface.eth0.config.ip4.status", typed("STRING", "netIPv4StatusEnabledWAN"));
+        values.put("net.interface.eth0.config.dhcpClient4.enabled", typed("BOOLEAN", "true"));
+        values.put("net.interface.eth0.config.ip4.prefix", typed("SHORT", "-1"));
+        values.put("net.interface.eth0.config.ip6.status", typed("STRING", "netIPv6StatusDisabled"));
+        values.put("net.interface.eth0.config.ip6.prefix", typed("SHORT", "-1"));
+        values.put("net.interface.eth1.config.ip6.status", typed("STRING", "netIPv6StatusEnabledLAN"));
+        values.put("net.interface.eth1.config.ip6.address", typed("STRING", ""));
+        values.put("net.interface.eth1.config.ip6.prefix", typed("SHORT", "-1"));
+
+        whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                networkUpdateWithInterfaceValues(values));
+
+        thenRequestSucceeds();
+        values.forEach((key, value) -> thenValueIsUpdated(NETWORK_CONF_SERVICE_PID, key, value));
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "ip6.status|STRING|netIPv6StatusEnabledLAN", "ip6.status|STRING|netIPv6StatusEnabledWAN",
+            "ip4.status|STRING|netIPv4StatusEnabledLAN" })
+    public void stillRefusesAnUnsetPrefixNextToAStaticAddress(String status) throws KuraException {
+        givenMockNetworkConfigurationService();
+        String[] property = status.split("\\|");
+        String family = property[0].substring(0, 3);
+        Map<String, Object> values = Map.of( //
+                "net.interface.eth0.config." + property[0], typed(property[1], property[2]), //
+                "net.interface.eth0.config." + family + ".address", typed("STRING", "192.0.2.9"), //
+                "net.interface.eth0.config." + family + ".prefix", typed("SHORT", "-1"));
+
+        whenRequestIsPerformed(new MethodSpec(METHOD_SPEC_PUT), "/configurableComponents/configurations/_update",
+                networkUpdateWithInterfaceValues(values));
+
+        thenResponseCodeIs(400);
+        Mockito.verify(configurationService, Mockito.never())
+                .updateConfigurations(ArgumentMatchers.anyList(), ArgumentMatchers.anyBoolean());
+        Mockito.verify(configurationService, Mockito.never()).snapshot();
+    }
+
     private static Object typed(String type, String text) {
         return switch (type) {
+        case "BOOLEAN" -> Boolean.valueOf(text);
         case "SHORT" -> Short.valueOf(text);
         case "INTEGER" -> Integer.valueOf(text);
         case "DOUBLE" -> Double.valueOf(text);
@@ -388,7 +434,10 @@ public class NetworkConfigurationRestServiceTest {
         var properties = network.getAsJsonObject("properties");
         values.forEach((key, value) -> {
             var property = new JsonObject();
-            if (value instanceof Short || value instanceof Integer) {
+            if (value instanceof Boolean bool) {
+                property.addProperty("type", "BOOLEAN");
+                property.addProperty("value", bool);
+            } else if (value instanceof Short || value instanceof Integer) {
                 property.addProperty("type", value instanceof Short ? "SHORT" : "INTEGER");
                 property.addProperty("value", (Number) value);
             } else if (value instanceof Double) {
