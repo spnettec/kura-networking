@@ -14,6 +14,7 @@ package org.eclipse.kura.net.admin;
 
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -87,7 +88,25 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
             }
         }
 
-        FirewallConfiguration firewallConfiguration = buildFirewallConfigurationFromProperties(properties);
+        // The legacy parsers skip every row they cannot read. Applying such a property would
+        // silently replace its rules with nothing. A property with an unreadable row keeps the
+        // rules that are in effect for it (or the default, if none ever were); the other
+        // properties of the batch still apply, so the management ports are never closed by it.
+        Map<String, Object> effective = new HashMap<>(properties);
+        for (String property : malformedRuleProperties(properties)) {
+            Object previous = this.appliedRuleProperties.get(property);
+            if (previous != null) {
+                effective.put(property, previous);
+                logger.error("Firewall property {} contains a row the parser cannot read; the rules already in "
+                        + "effect for it stay unchanged.", property);
+            } else {
+                effective.remove(property);
+                logger.error("Firewall property {} contains a row the parser cannot read and no rules were in "
+                        + "effect for it; the default applies to it.", property);
+            }
+        }
+
+        FirewallConfiguration firewallConfiguration = buildFirewallConfigurationFromProperties(effective);
         try {
             this.firewall.replaceConfiguredRules(localRules(firewallConfiguration.getOpenPortConfigs()),
                     portForwardRules(firewallConfiguration.getPortForwardConfigs()),
@@ -96,7 +115,63 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
             logger.error("Failed to apply firewall configuration", e);
             return;
         }
+        for (Entry<String, Object> entry : effective.entrySet()) {
+            if (isRuleProperty(entry.getKey())) {
+                this.appliedRuleProperties.put(entry.getKey(), entry.getValue());
+            }
+        }
         this.eventAdmin.postEvent(new FirewallConfigurationChangeEvent(properties));
+    }
+
+    private final Map<String, Object> appliedRuleProperties = new HashMap<>();
+
+    private static boolean isRuleProperty(String property) {
+        return property.endsWith(".nat") || property.endsWith(".port.forwarding") || property.endsWith(".open.ports");
+    }
+
+    /**
+     * The rule properties whose submitted rows do not all survive the parser. This runs
+     * wherever the service is asked to apply a configuration, so no entry can replace the
+     * rules in effect for a property with nothing.
+     */
+    protected List<String> malformedRuleProperties(Map<String, Object> properties) {
+        List<String> result = new ArrayList<>();
+        for (Entry<String, Object> entry : properties.entrySet()) {
+            String property = entry.getKey();
+            if (!isRuleProperty(property) || !(entry.getValue() instanceof String rules)) {
+                continue;
+            }
+            if (!rowsParseLosslessly(property, rules)) {
+                result.add(property);
+            }
+        }
+        return result;
+    }
+
+    private boolean rowsParseLosslessly(String property, String rules) {
+        boolean nat = property.endsWith(".nat");
+        boolean forwarding = property.endsWith(".port.forwarding");
+        int submitted = 0;
+        int masqueradeIndex = nat ? 5 : forwarding ? 6 : -1;
+        for (String row : rules.split(";")) {
+            if (row.isEmpty()) {
+                continue;
+            }
+            submitted++;
+            if (masqueradeIndex >= 0) {
+                String[] fields = row.split(",");
+                String token = fields.length > masqueradeIndex ? fields[masqueradeIndex] : "";
+                // An unreadable masquerade token would otherwise be stored as false.
+                if (!token.equalsIgnoreCase("true") && !token.equalsIgnoreCase("false")) {
+                    return false;
+                }
+            }
+        }
+        FirewallConfiguration parsed = buildFirewallConfigurationFromProperties(Map.of(property, rules));
+        int accepted = property.endsWith(".open.ports") ? parsed.getOpenPortConfigs().size()
+                : forwarding ? parsed.getPortForwardConfigs().size() : parsed.getNatConfigs().size();
+        // The parsers tolerate an optional trailing rule separator; nothing else may vanish.
+        return submitted == accepted;
     }
 
     protected abstract FirewallConfiguration buildFirewallConfigurationFromProperties(Map<String, Object> properties);

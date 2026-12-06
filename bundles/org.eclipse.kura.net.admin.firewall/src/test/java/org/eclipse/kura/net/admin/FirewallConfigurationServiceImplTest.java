@@ -15,9 +15,11 @@ package org.eclipse.kura.net.admin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import org.mockito.ArgumentCaptor;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -136,6 +138,59 @@ public class FirewallConfigurationServiceImplTest {
         svc.activate(componentContext, properties);
 
         verify(lfMock).replaceConfiguredRules(localRules, portForwardRules, natRules);
+    }
+
+    @Test
+    public void anUnreadableRulePropertyKeepsTheRulesInEffectForItAndTheOtherPropertiesStillApply()
+            throws KuraException {
+        LinuxFirewall lfMock = mock(LinuxFirewall.class);
+        FirewallConfigurationServiceImpl svc = new FirewallConfigurationServiceImpl() {
+
+            @Override
+            protected LinuxFirewall getLinuxFirewall() {
+                return lfMock;
+            }
+        };
+        svc.firewall = lfMock; // activate() normally installs it before the first update
+        svc.setEventAdmin(mock(EventAdmin.class));
+        List<NATRule> natRules = new ArrayList<>();
+        natRules.add(new NATRule("eth0", "eth1", "tcp", "0.0.0.0/0", "0.0.0.0/0", true, RuleType.IP_FORWARDING));
+
+        Map<String, Object> valid = new HashMap<>();
+        valid.put("firewall.nat", "eth0,eth1,tcp,0.0.0.0/0,0.0.0.0/0,true,#");
+        svc.updated(valid);
+        verify(lfMock).replaceConfiguredRules(anyList(), anyList(), eq(natRules));
+
+        // a NAT row the parser drops: the NAT rules in effect stay, nothing is replaced with an empty list
+        Map<String, Object> unreadableNat = new HashMap<>();
+        unreadableNat.put("firewall.nat", "eth0,eth1,tcp,999.0.2.10/33,x,#");
+        svc.updated(unreadableNat);
+        verify(lfMock, times(2)).replaceConfiguredRules(anyList(), anyList(), eq(natRules));
+
+        // an unreadable open-ports row with no open ports ever applied: the IPv4 safety default applies
+        Map<String, Object> unreadablePorts = new HashMap<>();
+        unreadablePorts.put("firewall.open.ports", "not-a-port,udp,0.0.0.0/0,,,,,#");
+        unreadablePorts.put("firewall.nat", "eth0,eth1,tcp,0.0.0.0/0,0.0.0.0/0,true,#");
+        svc.updated(unreadablePorts);
+        ArgumentCaptor<List<LocalRule>> ports = ArgumentCaptor.forClass(List.class);
+        verify(lfMock, times(3)).replaceConfiguredRules(ports.capture(), anyList(), eq(natRules));
+        assertTrue(ports.getValue().stream().anyMatch(rule -> rule.getPort() == 22));
+        assertTrue(ports.getValue().stream().anyMatch(rule -> rule.getPort() == 443));
+
+        // an unreadable masquerade token must not be stored as false
+        Map<String, Object> unreadableToken = new HashMap<>();
+        unreadableToken.put("firewall.port.forwarding", "eth0,eth1,1.2.3.4,tcp,4050,3040,maybe,0.0.0.0/0,,,#");
+        unreadableToken.put("firewall.nat", "eth0,eth1,tcp,0.0.0.0/0,0.0.0.0/0,true,#");
+        svc.updated(unreadableToken);
+        verify(lfMock, times(4)).replaceConfiguredRules(anyList(), eq(List.of()), eq(natRules));
+
+        // a readable batch is applied as before
+        List<NATRule> next = new ArrayList<>();
+        next.add(new NATRule("eth0", "eth1", "udp", "0.0.0.0/0", "0.0.0.0/0", false, RuleType.IP_FORWARDING));
+        Map<String, Object> changed = new HashMap<>();
+        changed.put("firewall.nat", "eth0,eth1,udp,0.0.0.0/0,0.0.0.0/0,false,#");
+        svc.updated(changed);
+        verify(lfMock).replaceConfiguredRules(anyList(), anyList(), eq(next));
     }
 
     @Test
