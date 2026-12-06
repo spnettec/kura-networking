@@ -405,7 +405,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
             catch(org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected e){return error(frame,e.getReason().name());}
             catch(IllegalStateException e){return error(frame,e.getMessage()!=null&&e.getMessage().startsWith("RESOURCE_EXHAUSTED:")?"RESOURCE_EXHAUSTED":"CONFLICT");}
             catch(IllegalArgumentException e){return error(frame,"CONFLICT");}
-            catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+            catch(Exception e){return unavailable(frame,"kura.firewall.origin",e);}
         }
         if ("kura.firewall.source".equals(frame.get("method").getAsString())) {
             if(!frame.has("params") || !frame.get("params").isJsonObject())return error(frame,"INVALID_ARGUMENT");
@@ -424,7 +424,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 for(String code:new String[]{"CONFLICT","UNSUPPORTED","RESOURCE_EXHAUSTED"})
                     if(message!=null && message.startsWith(code+":"))return error(frame,code);
                 return error(frame,"INVALID_ARGUMENT");
-            } catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+            } catch(Exception e){return unavailable(frame,"kura.firewall.source",e);}
         }
         if (java.util.Set.of("kura.network.roles","kura.network.fence","kura.network.owner").contains(frame.get("method").getAsString())) {
             if(frame.has("params") && !frame.get("params").isJsonNull()
@@ -448,7 +448,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
             }
             catch(org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected e){return error(frame,e.getReason().name());}
             catch(IllegalArgumentException e){return error(frame,"CONFLICT");}
-            catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+            catch(Exception e){return unavailable(frame,frame.get("method").getAsString(),e);}
         }
         JsonObject reply = response(frame);
         ConfigurationService service = this.configuration;
@@ -463,7 +463,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                     try {reply.add("result", params.has("executableProcessId")
                             ? ordinaryProbe().executable(params) : ordinaryProbe().association(params));}
                     catch(IllegalArgumentException e){return error(frame,"INVALID_ARGUMENT");}
-                    catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+                    catch(Exception e){return unavailable(frame,frame.get("method").getAsString(),e);}
                     return reply;
                 }
                 case "kura.ordinary.verify": {
@@ -471,7 +471,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                     if(!frame.has("params") || !frame.get("params").isJsonObject()){return error(frame,"INVALID_ARGUMENT");}
                     try {reply.add("result",ordinaryProbe().read(service,frame.getAsJsonObject("params")));}
                     catch(IllegalArgumentException e){return error(frame,"INVALID_ARGUMENT");}
-                    catch(Exception e){return error(frame,"KURA_UNAVAILABLE");}
+                    catch(Exception e){return unavailable(frame,frame.get("method").getAsString(),e);}
                     return reply;
                 }
                 case "kura.recovery.complete": {
@@ -607,5 +607,10 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         } catch (RuntimeException | java.io.IOException e) { return error(frame, "OUTCOME_UNKNOWN"); }
     }
     private static JsonObject error(JsonObject frame, String code) { JsonObject reply = response(frame); reply.addProperty("error", code); return reply; }
+    /** The Agent only receives KURA_UNAVAILABLE for these reads; the cause belongs in this log. */
+    private static JsonObject unavailable(JsonObject frame, String method, Exception e) {
+        LOG.warn("Management bridge read {} refused with KURA_UNAVAILABLE: {}", method, e.toString(), e);
+        return error(frame, "KURA_UNAVAILABLE");
+    }
     private static void close(SocketChannel channel) { if (channel != null) { try { channel.close(); } catch (IOException ignored) { } } }
 }
