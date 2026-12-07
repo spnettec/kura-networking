@@ -249,11 +249,17 @@ class DispositionTest(unittest.TestCase):
                     'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee.intent', 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee.result'):
             (publication / name).chmod(0o600)
         self.assertTrue(maintenance.pending_publication())
-        outcome = boot.disposition('adopt-publication')
-        self.assertEqual((outcome['fromScopes'], outcome['count']), ([old], 2))
+        with patch.object(boot, 'restore', return_value='0 0') as restore:
+            outcome = boot.disposition('adopt-publication')
+        # the refusal had left the gateway closed: the adoption puts the site rules back at once
+        restore.assert_called_once_with('networking')
+        self.assertEqual((outcome['fromScopes'], outcome['count'], outcome['restore']), ([old], 2, '0 0'))
         self.assertTrue(maintenance.pending_publication() is False)
-        again = boot.disposition('adopt-publication')
+        with patch.object(boot, 'restore', return_value='0 0') as restore:
+            again = boot.disposition('adopt-publication')
         self.assertTrue(again['alreadyCurrent'])
+        self.assertNotIn('restore', again)
+        restore.assert_not_called()
 
     def test_adopt_publication_refuses_an_incomplete_history(self):
         publication = self.base / 'publication'
@@ -262,8 +268,9 @@ class DispositionTest(unittest.TestCase):
         intent, _ = complete_pair(operation, 'f' * 64)
         (publication / (operation + '.intent')).write_bytes(intent)
         (publication / (operation + '.intent')).chmod(0o600)
-        with self.assertRaises(ValueError):
+        with patch.object(boot, 'restore', return_value='0 0') as restore, self.assertRaises(ValueError):
             boot.disposition('adopt-publication')
+        restore.assert_not_called()          # nothing was adopted, so nothing is restored
         self.assertEqual([p.name for p in publication.iterdir()], [operation + '.intent'])
 
 

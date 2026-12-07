@@ -748,11 +748,17 @@ def disposition(action):
     (abandon) or restored right now (complete).
     adopt-publication: the publication history is complete but was written under another Root scope, because
     the root device number changed (R374). Every record is verified against the scope it was written under;
-    only then does a receipt let the boot restore accept the history again."""
+    only then does a receipt let the boot restore accept the history again, and the site rules are restored
+    right away (nothing new is written when the history is current already)."""
     if os.geteuid() != 0:
         raise ValueError('A firewall disposition requires Root')
     if action == 'adopt-publication':
-        return adopt_publication()
+        record = adopt_publication()
+        if not record.get('alreadyCurrent'):
+            # The refusal this receipt ends left the gateway closed (R374). The site rules go back now, as they do
+            # for complete-restore, and the Kura publications that follow are accepted again.
+            record['restore'] = restore('networking')
+        return record
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from kura_firewall_maintenance import pending_publication
