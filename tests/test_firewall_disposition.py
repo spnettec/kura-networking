@@ -88,80 +88,6 @@ def complete_pair(operation, scope):
     return raw, json.dumps(receipt, sort_keys=True, separators=(',', ':')).encode()
 
 
-class PublicationAdoptionTest(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='kura-adoption-')
-        self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
-        self.publication = self.base / 'publication'
-        self.publication.mkdir(mode=0o700)
-        self.enterContext(patch.object(maintenance, 'STATE', self.base / 'boot-restore'))
-        # no /etc/machine-id on a developer machine: the scope is the publication directory's identity
-        self.enterContext(patch.object(maintenance, 'publication_scope',
-                                      lambda info: hashlib.sha256(b'%d:%d' % (info.st_dev, info.st_ino)).hexdigest()))
-        self.enterContext(RootOwnedTree(self.base))
-
-    def write(self, name, data):
-        target = self.publication / name
-        target.write_bytes(data)
-        target.chmod(0o600)
-
-    def adopt_receipt(self, from_scopes, to_scope):
-        operation = '11111111-2222-3333-4444-555555555555'
-        self.write(operation + '.adopt', json.dumps({'schema': 1, 'fromScopes': from_scopes, 'toScope': to_scope}).encode())
-        return operation
-
-    def test_a_history_under_the_current_scope_is_not_pending(self):
-        fd = os.open(self.publication, os.O_RDONLY | os.O_DIRECTORY)
-        self.addCleanup(os.close, fd)
-        current = maintenance.publication_scope(os.fstat(fd))
-        operation = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-        intent, receipt = complete_pair(operation, current)
-        self.write(operation + '.intent', intent)
-        self.write(operation + '.result', receipt)
-        self.assertFalse(maintenance.pending_publication())
-
-    def test_a_history_under_another_scope_is_pending_until_a_receipt_for_the_current_scope_adopts_it(self):
-        fd = os.open(self.publication, os.O_RDONLY | os.O_DIRECTORY)
-        self.addCleanup(os.close, fd)
-        current = maintenance.publication_scope(os.fstat(fd))
-        old = 'f' * 64
-        operation = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-        intent, receipt = complete_pair(operation, old)
-        self.write(operation + '.intent', intent)
-        self.write(operation + '.result', receipt)
-        self.assertTrue(maintenance.pending_publication())
-        other = self.adopt_receipt([old], 'e' * 64)                 # a receipt for another scope adopts nothing
-        self.assertTrue(maintenance.pending_publication())
-        (self.publication / (other + '.adopt')).rename(self.publication / '99999999-9999-9999-9999-999999999999.adopt')
-        self.assertTrue(maintenance.pending_publication())
-        self.adopt_receipt([old], current)
-        self.assertFalse(maintenance.pending_publication())
-
-    def test_a_receipt_does_not_cover_a_record_that_is_incomplete_under_its_own_scope(self):
-        fd = os.open(self.publication, os.O_RDONLY | os.O_DIRECTORY)
-        self.addCleanup(os.close, fd)
-        current = maintenance.publication_scope(os.fstat(fd))
-        old = 'f' * 64
-        operation = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-        intent, receipt = complete_pair(operation, old)
-        self.write(operation + '.intent', intent)
-        self.write(operation + '.result', receipt.replace(b'"state":"UNCHANGED"', b'"state":"APPLIED"'))  # digest no longer matches
-        self.adopt_receipt([old], current)
-        self.assertTrue(maintenance.pending_publication())
-
-    def test_an_adopt_file_that_is_not_a_valid_receipt_keeps_the_history_pending(self):
-        fd = os.open(self.publication, os.O_RDONLY | os.O_DIRECTORY)
-        self.addCleanup(os.close, fd)
-        current = maintenance.publication_scope(os.fstat(fd))
-        operation = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-        intent, receipt = complete_pair(operation, current)
-        self.write(operation + '.intent', intent)
-        self.write(operation + '.result', receipt)
-        self.write('99999999-9999-9999-9999-999999999999.adopt', b'{"schema": 1}')
-        self.assertTrue(maintenance.pending_publication())
-
-
 class DispositionTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='kura-disposition-')
@@ -237,29 +163,52 @@ class DispositionTest(unittest.TestCase):
             boot.disposition('abandon-restore')
         self.assertTrue((self.state / 'pending.json').exists())
 
-    def test_adopt_publication_verifies_every_record_under_its_own_scope(self):
+    def history_under(self, scope):
+        """Two complete publications as the worker writes them, under a Root scope that is not the current one."""
         publication = self.base / 'publication'
         publication.mkdir(mode=0o700)
-        old = 'f' * 64
-        for operation in ('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee'):
-            intent, receipt = complete_pair(operation, old)
-            (publication / (operation + '.intent')).write_bytes(intent)
-            (publication / (operation + '.result')).write_bytes(receipt)
-        for name in ('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.intent', 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.result',
-                    'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee.intent', 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee.result'):
-            (publication / name).chmod(0o600)
+        operations = ('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee')
+        for operation in operations:
+            intent, receipt = complete_pair(operation, scope)
+            for suffix, data in (('intent', intent), ('result', receipt)):
+                (publication / (operation + '.' + suffix)).write_bytes(data)
+                (publication / (operation + '.' + suffix)).chmod(0o600)
+        return publication, operations
+
+    def test_adopt_publication_verifies_the_history_where_it_was_written_then_archives_it(self):
+        publication, operations = self.history_under('f' * 64)
         self.assertTrue(maintenance.pending_publication())
         with patch.object(boot, 'restore', return_value='0 0') as restore:
             outcome = boot.disposition('adopt-publication')
-        # the refusal had left the gateway closed: the adoption puts the site rules back at once
+        # the refusal had left the gateway closed: the site rules are put back at once
         restore.assert_called_once_with('networking')
-        self.assertEqual((outcome['fromScopes'], outcome['count'], outcome['restore']), ([old], 2, '0 0'))
-        self.assertTrue(maintenance.pending_publication() is False)
+        self.assertEqual((outcome['fromScopes'], outcome['count'], outcome['restore'], outcome['siteRules']),
+                         (['f' * 64], 2, '0 0', 'restored now'))
+        archive = self.base / outcome['archive']
+        self.assertEqual(archive.parent, self.base / 'publication-history')
+        kept = sorted(operation + '.' + suffix for operation in operations for suffix in ('intent', 'result'))
+        self.assertEqual(sorted(p.name for p in archive.iterdir()), sorted(kept + ['adoption.json']))
+        receipt = json.loads((archive / 'adoption.json').read_text())
+        self.assertEqual((receipt['action'], receipt['count'], receipt['fromScopes'], receipt['records']), ('adopt-publication', 2, ['f' * 64], kept))
+        self.assertEqual(receipt['toScope'], maintenance.publication_scope(os.fstat(os.open(publication, os.O_RDONLY | os.O_DIRECTORY))))
+        self.assertEqual((archive.stat().st_mode & 0o777, (archive / 'adoption.json').stat().st_mode & 0o777), (0o700, 0o600))
+        # the native worker reads this directory and knows only intents and results under the scope it computes now
+        self.assertEqual(os.listdir(publication), [])
+        self.assertFalse(maintenance.pending_publication())
         with patch.object(boot, 'restore', return_value='0 0') as restore:
             again = boot.disposition('adopt-publication')
-        self.assertTrue(again['alreadyCurrent'])
-        self.assertNotIn('restore', again)
+        self.assertEqual(again, {'schema': 1, 'action': 'adopt-publication', 'alreadyCurrent': True, 'count': 0})
         restore.assert_not_called()
+        self.assertEqual([p.name for p in (self.base / 'publication-history').iterdir()], [archive.name])
+
+    def test_a_restore_that_cannot_run_at_once_is_reported_and_the_adoption_stands(self):
+        self.history_under('f' * 64)
+        with patch.object(boot, 'restore', side_effect=ValueError('UNPAIRED: unexpected firewall journal entry')):
+            outcome = boot.disposition('adopt-publication')
+        self.assertEqual((outcome['count'], outcome['siteRules']), (2, 'closed until the next boot restores them'))
+        self.assertIn('unexpected firewall journal entry', outcome['restoreRefused'])
+        self.assertNotIn('restore', outcome)
+        self.assertFalse(maintenance.pending_publication())
 
     def test_adopt_publication_refuses_an_incomplete_history(self):
         publication = self.base / 'publication'
@@ -272,7 +221,7 @@ class DispositionTest(unittest.TestCase):
             boot.disposition('adopt-publication')
         restore.assert_not_called()          # nothing was adopted, so nothing is restored
         self.assertEqual([p.name for p in publication.iterdir()], [operation + '.intent'])
-
+        self.assertFalse((self.base / 'publication-history').exists())
 
 if __name__ == '__main__':
     unittest.main()

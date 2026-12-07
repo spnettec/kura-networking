@@ -749,17 +749,23 @@ def disposition(action):
     checked, kept under dispositions/ with a receipt, and the site rules are either left to the next boot
     (abandon) or restored right now (complete).
     adopt-publication: the publication history is complete but was written under another Root scope, because
-    the root device number changed (R374). Every record is verified against the scope it was written under;
-    only then does a receipt let the boot restore accept the history again, and the site rules are restored
-    right away (nothing new is written when the history is current already)."""
+    the root device number changed (R374). Every record is verified against the scope it was written under,
+    the history is archived with a Root receipt, and a new history starts under the current scope (nothing is
+    written when the history is current already)."""
     if os.geteuid() != 0:
         raise ValueError('A firewall disposition requires Root')
     if action == 'adopt-publication':
         record = adopt_publication()
-        if not record.get('alreadyCurrent'):
-            # The refusal this receipt ends left the gateway closed (R374). The site rules go back now, as they do
-            # for complete-restore, and the Kura publications that follow are accepted again.
+        if record.get('alreadyCurrent'):
+            return record
+        try:
             record['restore'] = restore('networking')
+            record['siteRules'] = 'restored now'
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            # The refusal had left the gateway closed. Whatever keeps the restore from running now, the boot
+            # restore of the next boot runs before Kura and starts from the new history.
+            record['restoreRefused'] = str(error)
+            record['siteRules'] = 'closed until the next boot restores them'
         return record
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
@@ -802,14 +808,21 @@ def rewrite_disposition(receipt, record):
 
 
 def adopt_publication():
+    """Root's way out when the publication history was written under another Root scope (R374).
+
+    The native worker proves every publication against the scope it was written under, and refuses the whole
+    history as soon as its own scope differs; it also refuses any record type it does not know. So a history
+    cannot be carried over by a receipt: it is verified complete under its own scope, archived next to the
+    publication directory with a Root receipt (nothing is deleted), and the gateway keeps a new, empty history
+    under the current scope, as on a first install. The site rules return with the next boot restore at the
+    latest; the disposition tries to restore them right away."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        from kura_firewall_maintenance import complete_publication, pending_publication, publication_scope, read_record
+        from kura_firewall_maintenance import complete_publication, publication_scope, read_record
     finally:
         sys.path.pop(0)
     history = STATE.parent / 'publication'
-    # Read the settled state before this function holds the directory lock: pending_publication takes it itself.
-    settled = not pending_publication(history)
+    archive_root = STATE.parent / 'publication-history'
     for parent in reversed(history.parents):
         info = parent.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o022:
@@ -836,23 +849,47 @@ def adopt_publication():
             if not complete:
                 raise ValueError(f'Firewall publication {operation} is not complete under the scope it was written in')
             scopes.add(own)
-        if not intents or set(intents) != results or any(not re.fullmatch(r'[0-9a-f-]{36}\.(intent|result|staged|adopt)', n) for n in names):
+        if not names:
+            return {'schema': 1, 'action': 'adopt-publication', 'alreadyCurrent': True, 'count': 0}     # a new history, nothing to adopt
+        if set(intents) != results or any(not re.fullmatch(r'[0-9a-f-]{36}\.(intent|result)', n) for n in names):
             raise ValueError('The firewall publication history is not a complete set of intents and results')
         current = publication_scope(info)
-        if scopes == {current} or settled:
-            # written under the current scope already, or adopted by an earlier receipt
+        if scopes == {current}:
+            # written under the current scope already: nothing to adopt
             return {'schema': 1, 'action': 'adopt-publication', 'alreadyCurrent': True, 'count': len(intents)}
-        record = {'schema': 1, 'fromScopes': sorted(scopes), 'toScope': current, 'count': len(intents),
-                  'boot': boot_id(), 'time': time.time()}
-        name = str(uuid.uuid4()) + '.adopt'
-        target = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
-        with os.fdopen(target, 'w', encoding='utf-8') as stream:
-            json.dump(record, stream, sort_keys=True)
-            stream.write('\n')
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.fsync(fd)
-        record['receipt'] = 'publication/' + name
+        try:
+            archive_root.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        root_fd = os.open(archive_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            root_info = os.fstat(root_fd)
+            if root_info.st_uid != 0 or root_info.st_gid != 0 or stat.S_IMODE(root_info.st_mode) != 0o700:
+                raise ValueError('Unsafe firewall publication archive directory')
+            name = str(uuid.uuid4())
+            os.mkdir(name, 0o700, dir_fd=root_fd)
+            archive_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root_fd)
+            try:
+                for entry in sorted(names):
+                    os.rename(entry, entry, src_dir_fd=fd, dst_dir_fd=archive_fd)      # the directory keeps its identity
+                os.fsync(fd)
+                os.fsync(archive_fd)
+                record = {'schema': 1, 'action': 'adopt-publication', 'fromScopes': sorted(scopes), 'toScope': current,
+                          'count': len(intents), 'records': sorted(names), 'boot': boot_id(), 'time': time.time()}
+                target = os.open('adoption.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                 0o600, dir_fd=archive_fd)
+                with os.fdopen(target, 'w', encoding='utf-8') as stream:
+                    json.dump(record, stream, sort_keys=True)
+                    stream.write('\n')
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.fsync(archive_fd)
+            finally:
+                os.close(archive_fd)
+            os.fsync(root_fd)
+        finally:
+            os.close(root_fd)
+        record['archive'] = 'publication-history/' + name
         return record
     finally:
         os.close(fd)

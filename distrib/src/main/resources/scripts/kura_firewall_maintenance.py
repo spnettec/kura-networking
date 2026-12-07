@@ -238,29 +238,13 @@ def pending_publication(directory=None):
         except BlockingIOError:
             return True
         stable = persistent_scope(fd)
-        scope = stable if stable is not None else publication_scope(before)
-        intents, results, adopted = set(), set(), set()
+        intents, results = set(), set()
         for name in os.listdir(fd):
             if stable is not None and name == ROOT_DOMAIN:
                 continue
-            match = re.fullmatch(r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(intent|result|staged|adopt)', name)
+            match = re.fullmatch(r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(intent|result|staged)', name)
             if not match or match[2] == 'staged':
                 return True
-            if match[2] == 'adopt':
-                # A Root receipt (R374): the history was complete under the scope it was written in, and the
-                # root device number changed. Only a receipt written for the current scope adopts anything.
-                try:
-                    value = json.loads(read_record(fd, name))
-                except (ValueError, OSError):
-                    return True
-                if (not isinstance(value, dict) or value.get('schema') != 1 or not isinstance(value.get('toScope'), str)
-                        or not isinstance(value.get('fromScopes'), list)
-                        or not all(isinstance(item, str) and re.fullmatch('[0-9a-f]{64}', item) for item in value['fromScopes'])):
-                    return True
-                if value['toScope'] == scope:
-                    # receipts written for another Root scope adopt nothing here (the device number moved on)
-                    adopted.update(value['fromScopes'])
-                continue
             (intents if match[2] == 'intent' else results).add(match[1])
             if len(intents) > 4096 or len(results) > 4096:
                 return True
@@ -268,16 +252,9 @@ def pending_publication(directory=None):
             return True
         if not intents:
             return False
+        scope = stable if stable is not None else publication_scope(before)
         try:
-            incomplete = [op for op in intents if not complete_publication(fd, op, scope)]
-            if not incomplete:
-                return False
-            for op in incomplete:
-                intent = json.loads(read_record(fd, op + '.intent'))
-                own = intent.get('rootScope') if isinstance(intent, dict) else None
-                if own not in adopted or not complete_publication(fd, op, own):
-                    return True
-            return False
+            return any(not complete_publication(fd, op, scope) for op in intents)
         except (ValueError, OSError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
             return True
     finally:

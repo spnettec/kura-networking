@@ -8,9 +8,9 @@ import tarfile
 from pathlib import Path
 from zipfile import ZipFile
 
-FIREWALL_SOURCE_NAME = 'kura-firewall-policy-0.1.19'
-FIREWALL_SOURCE_SHA = '2e8a1aa8a4995ed11fdebd4650019a2ef926f8aa6cb3edb3464554a701a68ba8'
-FIREWALL_SOURCE_REVISION = 'f30239ba8a5930cef5843787212ead8a70a9e73f'
+FIREWALL_SOURCE_NAME = 'kura-firewall-policy-0.1.18'
+FIREWALL_SOURCE_SHA = '6a3b423e59e92a9c8f643cf3c345392b30004c4ff9f28e9383df4ef2910913c5'
+FIREWALL_SOURCE_REVISION = '4927ed144a12ec4403fcf126c622bce922408118'
 
 
 def firewall_maintenance_source():
