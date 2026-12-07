@@ -666,7 +666,9 @@ def closed_fallback_rules(family):
     if family == 'ip6tables':
         rules.append(('INPUT', '-p', 'ipv6-icmp'))  # neighbour discovery is not optional
     rules.extend(FALLBACK_ACCEPT)
-    return rules
+    # Every rule is an accept. A rule without a target only counts: with INPUT at DROP that is a closed loopback
+    # too, and the Kura recovery listener, the local REST and every reply to the agent are gone (R380, first build).
+    return [tuple(rule) + ('-j', 'ACCEPT') for rule in rules]
 
 
 def apply_closed_fallback(reason):
@@ -860,6 +862,7 @@ def main():
     profile = sys.argv[1] if len(sys.argv) == 2 else None
     dispositions = {'disposition-status': 'status', 'disposition-abandon-restore': 'abandon-restore',
                     'disposition-complete-restore': 'complete-restore', 'disposition-adopt-publication': 'adopt-publication'}
+    attempted = False
     try:
         if os.geteuid() != 0 or len(sys.argv) != 2 or profile not in (
                 'networking', 'firewall-only', 'shared-model', *dispositions):
@@ -869,14 +872,17 @@ def main():
                 print(json.dumps(disposition(dispositions[profile]), sort_keys=True))
             return
         with dpkg_idle():
+            attempted = True     # the package lock is held: a refusal from here on means the site rules are not in effect
             if profile == 'shared-model':
                 print(json.dumps(shared_boot_model(), ensure_ascii=False, separators=(',', ':')))
             else:
                 print(restore(profile))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'Cannot restore site firewall rules: {error}', file=sys.stderr)
-        if profile in ('networking', 'firewall-only') and not agent_owns_firewall():
+        if attempted and profile in ('networking', 'firewall-only') and not agent_owns_firewall():
             # The restore was refused: the site rules are not in effect and the Kura publications of this boot
+            # are refused too. (A call that could not even take the package lock changed nothing and closes
+            # nothing: package maintenance may be restoring by itself.)
             # are refused too. Leave the kernel closed instead of open, and say so (R374: a Root whose device
             # number changed; R342: an interrupted restore; anything else that stops the restore).
             try:

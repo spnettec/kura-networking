@@ -17,9 +17,12 @@ class ClosedFallbackRulesTest(unittest.TestCase):
     def test_loopback_replies_icmp_the_dhcp_client_and_ssh_are_the_only_accepts(self):
         v4 = boot.closed_fallback_rules('iptables')
         v6 = boot.closed_fallback_rules('ip6tables')
-        self.assertEqual(v4, list(boot.FALLBACK_ACCEPT))
-        self.assertEqual(v6[0], ('INPUT', '-p', 'ipv6-icmp'))       # neighbour discovery
-        self.assertEqual(v6[1:], list(boot.FALLBACK_ACCEPT))
+        accepts = [rule + ('-j', 'ACCEPT') for rule in boot.FALLBACK_ACCEPT]
+        self.assertEqual(v4, accepts)
+        self.assertEqual(v6[0], ('INPUT', '-p', 'ipv6-icmp', '-j', 'ACCEPT'))       # neighbour discovery
+        self.assertEqual(v6[1:], accepts)
+        # a rule without a target only counts: under a DROP policy loopback itself would be closed (R380, first build)
+        self.assertTrue(all(rule[-2:] == ('-j', 'ACCEPT') for rule in v4 + v6))
         ports = {rule[rule.index('--dport') + 1] for rule in v4 if '--dport' in rule}
         self.assertEqual(ports, {'68', '22'})
         self.assertNotIn('443', ports)                                # Kura's own listener is not management
@@ -28,7 +31,8 @@ class ClosedFallbackRulesTest(unittest.TestCase):
     def test_the_agent_s_management_channel_needs_no_inbound_rule(self):
         # The channel is a connection the agent opens towards the center: its replies are ESTABLISHED.
         accepts = [' '.join(rule) for rule in boot.closed_fallback_rules('iptables')]
-        self.assertIn('INPUT -m conntrack --ctstate ESTABLISHED,RELATED', accepts)
+        self.assertIn('INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT', accepts)
+        self.assertIn('INPUT -i lo -j ACCEPT', accepts)              # the Kura listener and the local clients
 
 
 class ApplyClosedFallbackTest(unittest.TestCase):
@@ -57,7 +61,10 @@ class ApplyClosedFallbackTest(unittest.TestCase):
         self.assertIn(['/sbin/iptables', '-w', '5', '-F'], iptables)
         for table in ('nat', 'mangle', 'raw'):
             self.assertIn(['/sbin/iptables', '-w', '5', '-t', table, '-F'], iptables)
-        self.assertEqual(iptables[-len(boot.FALLBACK_ACCEPT):], [['/sbin/iptables', '-w', '5', '-A'] + list(rule) for rule in boot.FALLBACK_ACCEPT])
+        self.assertEqual(iptables[-len(boot.FALLBACK_ACCEPT):],
+                         [['/sbin/iptables', '-w', '5', '-A'] + list(rule) + ['-j', 'ACCEPT'] for rule in boot.FALLBACK_ACCEPT])
+        self.assertEqual([c for c in self.commands if c[0] == '/sbin/ip6tables'][-len(boot.FALLBACK_ACCEPT) - 1:],
+                         [['/sbin/ip6tables', '-w', '5', '-A'] + list(rule) for rule in boot.closed_fallback_rules('ip6tables')])
         receipt = json.loads((self.base / 'boot-restore' / boot.CLOSED_FALLBACK).read_text())
         self.assertEqual(receipt['reason'], 'Original firewall publication is pending')
         self.assertEqual(receipt['applied'], applied)
@@ -104,6 +111,23 @@ class RefusedRestoreTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 boot.main()
             apply.assert_not_called()
+
+    def test_a_call_that_cannot_take_the_package_lock_changes_nothing(self):
+        # Package maintenance may restore by itself: a launcher that could not even start closes nothing.
+        import contextlib
+
+        @contextlib.contextmanager
+        def busy():
+            raise ValueError('Debian package maintenance is in progress')
+            yield
+        with patch.object(boot.sys, 'argv', ['kura_firewall_boot.py', 'networking']), \
+                patch.object(boot, 'dpkg_idle', busy), patch.object(boot, 'restore') as restore, \
+                patch.object(boot, 'apply_closed_fallback') as apply:
+            with self.assertRaises(SystemExit) as stopped:
+                boot.main()
+        self.assertEqual(stopped.exception.code, 1)
+        restore.assert_not_called()
+        apply.assert_not_called()
 
     def test_a_fallback_that_cannot_be_applied_is_reported_and_the_unit_still_fails(self):
         with patch.object(boot.sys, 'argv', ['kura_firewall_boot.py', 'networking']), \
