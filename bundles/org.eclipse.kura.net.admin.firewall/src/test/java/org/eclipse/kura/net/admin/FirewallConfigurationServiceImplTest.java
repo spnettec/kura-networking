@@ -194,6 +194,41 @@ public class FirewallConfigurationServiceImplTest {
     }
 
     @Test
+    public void testTheParserProbeOfAnotherPropertyCarriesAnExplicitlyEmptyOpenPortList() throws KuraException {
+        // Validating a NAT or port-forwarding batch used to call the IPv4 builder with that property alone, and the
+        // builder reported an absent firewall.open.ports as "safety default applied" on every update, although
+        // nothing of the kind was applied (R380: twice per update on a gateway whose ports were configured).
+        List<Map<String, Object>> seen = new ArrayList<>();
+        LinuxFirewall lfMock = mock(LinuxFirewall.class);
+        FirewallConfigurationServiceImpl svc = new FirewallConfigurationServiceImpl() {
+
+            @Override
+            protected LinuxFirewall getLinuxFirewall() {
+                return lfMock;
+            }
+
+            @Override
+            protected FirewallConfiguration buildFirewallConfigurationFromProperties(Map<String, Object> properties) {
+                seen.add(new HashMap<>(properties));
+                return super.buildFirewallConfigurationFromProperties(properties);
+            }
+        };
+        svc.setEventAdmin(mock(EventAdmin.class));
+        svc.activate(mock(ComponentContext.class), new Hashtable<>());       // an activation is not under test
+        seen.clear();
+        Map<String, Object> batch = new HashMap<>();
+        batch.put("firewall.open.ports", "22,tcp,,,,,,#");
+        batch.put("firewall.nat", "eth0,eth1,udp,0.0.0.0/0,0.0.0.0/0,false,#");
+        batch.put("firewall.port.forwarding", "eth0,eth1,1.2.3.4,tcp,4050,3040,true,0.0.0.0/0,,,#");
+        svc.updated(batch);
+        assertEquals(4, seen.size());                    // a probe per rule property and the application itself
+        assertTrue(seen.stream().allMatch(probe -> probe.containsKey("firewall.open.ports")));
+        // the probes of the NAT and port-forwarding rows carry the list explicitly empty, not absent
+        assertEquals(2, seen.stream().filter(probe -> "".equals(probe.get("firewall.open.ports"))).count());
+        assertEquals(2, seen.stream().filter(probe -> "22,tcp,,,,,,#".equals(probe.get("firewall.open.ports"))).count());
+    }
+
+    @Test
     public void testGetConfiguration() throws KuraException {
         // test rules conversion into configuration properties
 

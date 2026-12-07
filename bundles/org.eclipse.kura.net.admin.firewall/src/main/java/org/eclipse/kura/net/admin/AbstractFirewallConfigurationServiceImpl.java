@@ -167,7 +167,13 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
                 }
             }
         }
-        FirewallConfiguration parsed = buildFirewallConfigurationFromProperties(Map.of(property, rules));
+        // Only the property under test is parsed. The IPv4 implementation reports an absent firewall.open.ports as
+        // "safety default applied"; for another property that report would be wrong (R380 saw it twice per update
+        // on a gateway whose ports were configured), so the probe carries the list explicitly empty.
+        Map<String, Object> probe = new HashMap<>();
+        probe.put(property, rules);
+        probe.putIfAbsent(FirewallConfiguration.OPEN_PORTS_PROP_NAME, "");
+        FirewallConfiguration parsed = buildFirewallConfigurationFromProperties(probe);
         int accepted = property.endsWith(".open.ports") ? parsed.getOpenPortConfigs().size()
                 : forwarding ? parsed.getPortForwardConfigs().size() : parsed.getNatConfigs().size();
         // The parsers tolerate an optional trailing rule separator; nothing else may vanish.

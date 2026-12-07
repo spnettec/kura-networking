@@ -163,64 +163,25 @@ class DispositionTest(unittest.TestCase):
             boot.disposition('abandon-restore')
         self.assertTrue((self.state / 'pending.json').exists())
 
-    def history_under(self, scope):
-        """Two complete publications as the worker writes them, under a Root scope that is not the current one."""
-        publication = self.base / 'publication'
-        publication.mkdir(mode=0o700)
-        operations = ('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee')
-        for operation in operations:
-            intent, receipt = complete_pair(operation, scope)
-            for suffix, data in (('intent', intent), ('result', receipt)):
-                (publication / (operation + '.' + suffix)).write_bytes(data)
-                (publication / (operation + '.' + suffix)).chmod(0o600)
-        return publication, operations
-
-    def test_adopt_publication_verifies_the_history_where_it_was_written_then_archives_it(self):
-        publication, operations = self.history_under('f' * 64)
-        self.assertTrue(maintenance.pending_publication())
-        with patch.object(boot, 'restore', return_value='0 0') as restore:
-            outcome = boot.disposition('adopt-publication')
-        # the refusal had left the gateway closed: the site rules are put back at once
-        restore.assert_called_once_with('networking')
-        self.assertEqual((outcome['fromScopes'], outcome['count'], outcome['restore'], outcome['siteRules']),
-                         (['f' * 64], 2, '0 0', 'restored now'))
-        archive = self.base / outcome['archive']
-        self.assertEqual(archive.parent, self.base / 'publication-history')
-        kept = sorted(operation + '.' + suffix for operation in operations for suffix in ('intent', 'result'))
-        self.assertEqual(sorted(p.name for p in archive.iterdir()), sorted(kept + ['adoption.json']))
-        receipt = json.loads((archive / 'adoption.json').read_text())
-        self.assertEqual((receipt['action'], receipt['count'], receipt['fromScopes'], receipt['records']), ('adopt-publication', 2, ['f' * 64], kept))
-        self.assertEqual(receipt['toScope'], maintenance.publication_scope(os.fstat(os.open(publication, os.O_RDONLY | os.O_DIRECTORY))))
-        self.assertEqual((archive.stat().st_mode & 0o777, (archive / 'adoption.json').stat().st_mode & 0o777), (0o700, 0o600))
-        # the native worker reads this directory and knows only intents and results under the scope it computes now
-        self.assertEqual(os.listdir(publication), [])
-        self.assertFalse(maintenance.pending_publication())
-        with patch.object(boot, 'restore', return_value='0 0') as restore:
-            again = boot.disposition('adopt-publication')
-        self.assertEqual(again, {'schema': 1, 'action': 'adopt-publication', 'alreadyCurrent': True, 'count': 0})
-        restore.assert_not_called()
-        self.assertEqual([p.name for p in (self.base / 'publication-history').iterdir()], [archive.name])
-
-    def test_a_restore_that_cannot_run_at_once_is_reported_and_the_adoption_stands(self):
-        self.history_under('f' * 64)
-        with patch.object(boot, 'restore', side_effect=ValueError('UNPAIRED: unexpected firewall journal entry')):
-            outcome = boot.disposition('adopt-publication')
-        self.assertEqual((outcome['count'], outcome['siteRules']), (2, 'closed until the next boot restores them'))
-        self.assertIn('unexpected firewall journal entry', outcome['restoreRefused'])
-        self.assertNotIn('restore', outcome)
-        self.assertFalse(maintenance.pending_publication())
-
-    def test_adopt_publication_refuses_an_incomplete_history(self):
+    def test_there_is_no_disposition_for_a_history_written_under_another_root_scope(self):
+        # R374: the worker proves every record against the scope it computes itself and refuses anything Root could
+        # put next to it (R380, attempts 2 and 3). Such a history has no disposition; the entry point says so.
         publication = self.base / 'publication'
         publication.mkdir(mode=0o700)
         operation = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-        intent, _ = complete_pair(operation, 'f' * 64)
-        (publication / (operation + '.intent')).write_bytes(intent)
-        (publication / (operation + '.intent')).chmod(0o600)
-        with patch.object(boot, 'restore', return_value='0 0') as restore, self.assertRaises(ValueError):
-            boot.disposition('adopt-publication')
-        restore.assert_not_called()          # nothing was adopted, so nothing is restored
-        self.assertEqual([p.name for p in publication.iterdir()], [operation + '.intent'])
+        intent, receipt = complete_pair(operation, 'f' * 64)
+        for suffix, data in (('intent', intent), ('result', receipt)):
+            (publication / (operation + '.' + suffix)).write_bytes(data)
+            (publication / (operation + '.' + suffix)).chmod(0o600)
+        self.assertTrue(maintenance.pending_publication())
+        status = boot.disposition('status')
+        self.assertTrue(status['pendingPublication'])
+        self.assertIsNone(status['pendingRestore'])
+        with patch.object(boot.sys, 'argv', ['kura_firewall_boot.py', 'disposition-adopt-publication']), \
+                patch.object(boot, 'restore') as restore, self.assertRaises(SystemExit):
+            boot.main()
+        restore.assert_not_called()
+        self.assertEqual(sorted(p.name for p in publication.iterdir()), [operation + '.intent', operation + '.result'])
         self.assertFalse((self.base / 'publication-history').exists())
 
 if __name__ == '__main__':
