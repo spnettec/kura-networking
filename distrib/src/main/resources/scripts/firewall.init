@@ -111,6 +111,16 @@ configure_scaffold() {
     configure_policies "$1"
 }
 
+if [ "$#" -eq 2 ] && [ "$1" = --disposition ]; then
+    # The Root-authorized disposition of a restore the boot refuses to continue (R342, R374):
+    #   status | abandon-restore | complete-restore | adopt-publication
+    [ "$(id -u)" -eq 0 ] || { echo "Invalid firewall configuration entrypoint" >&2; exit 1; }
+    case "$2" in
+        status|abandon-restore|complete-restore|adopt-publication) ;;
+        *) echo "Invalid firewall disposition" >&2; exit 1 ;;
+    esac
+    exec /usr/bin/python3 -I -B "${KURA_FIREWALL_HOME}/libexec/addons/networking/kura_firewall_boot.py" "disposition-$2"
+fi
 if [ "$#" -eq 2 ] && [ "$1" = --confirmed-scaffold ]; then
     # The standalone launcher uses this only for a family with an approved
     # native model. Site configuration and forwarding remain independent.

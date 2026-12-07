@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -558,6 +559,8 @@ def restore_and_record(directory, binding, steps, native=None):
     if os.path.lexists(STATE / receipt):
         raise ValueError('Original completed firewall boot record already exists')
     os.rename('pending.json', receipt, src_dir_fd=directory, dst_dir_fd=directory)
+    if os.path.lexists(STATE / CLOSED_FALLBACK):
+        os.unlink(CLOSED_FALLBACK, dir_fd=directory)      # the site rules are back; the gateway is no longer closed
     os.fsync(directory)
 
 
@@ -642,16 +645,242 @@ def restore(profile):
     return ' '.join(forwarding)
 
 
-if __name__ == '__main__':
+CLOSED_FALLBACK = 'closed-fallback.json'
+DISPOSITIONS = 'dispositions'
+DISPOSITIONS_PATH = STATE / DISPOSITIONS
+FALLBACK_ACCEPT = (
+    ('INPUT', '-i', 'lo'),
+    ('INPUT', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED'),
+    ('INPUT', '-p', 'icmp'),
+    ('INPUT', '-p', 'udp', '--dport', '68'),      # DHCP client
+    ('INPUT', '-p', 'tcp', '--dport', '22'),      # the operator's way in when nothing else answers
+)
+
+
+def closed_fallback_rules(family):
+    """A refused restore leaves the kernel with whatever the boot produced, which is no filtering at all.
+    The gateway then runs open until the next boot pairs its Root again. Until then it runs closed:
+    loopback, replies to its own connections (the management channel is an outbound connection of the
+    agent), ICMP, the DHCP client and SSH. User decision of 2026-12-07."""
+    rules = []
+    if family == 'ip6tables':
+        rules.append(('INPUT', '-p', 'ipv6-icmp'))  # neighbour discovery is not optional
+    rules.extend(FALLBACK_ACCEPT)
+    return rules
+
+
+def apply_closed_fallback(reason):
+    """Run with the lock of a site restore refused. Returns the applied rules for the receipt."""
+    applied = {}
+    for family in FAMILIES:
+        binary = shutil.which(family, path=ENVIRONMENT['PATH'])
+        if binary is None:
+            continue
+        commands = [['-w', '5', '-P', 'INPUT', 'DROP'], ['-w', '5', '-P', 'FORWARD', 'DROP'],
+                    ['-w', '5', '-P', 'OUTPUT', 'ACCEPT'], ['-w', '5', '-F'], ['-w', '5', '-X']]
+        for table in ('nat', 'mangle', 'raw'):
+            commands.extend((['-w', '5', '-t', table, '-F'], ['-w', '5', '-t', table, '-X']))
+        rules = []
+        for rule in closed_fallback_rules(family):
+            commands.append(['-w', '5', '-A'] + list(rule))
+            rules.append(list(rule))
+        for command in commands:
+            subprocess.run([binary] + command, env=ENVIRONMENT, stdout=sys.stderr, check=True, timeout=30)
+        applied[family] = rules
+    record = {'schema': 1, 'reason': reason, 'applied': applied,
+              'forwarding': {str(path): path.read_text().strip() for path in FORWARDING if os.path.exists(path)}}
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = STATE / CLOSED_FALLBACK
+    with open(target, 'w', opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+        json.dump(record, stream, sort_keys=True)
+        stream.write('\n')
+    return applied
+
+
+def boot_id():
+    return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+
+def dispositions_directory():
     try:
-        if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in (
-                'networking', 'firewall-only', 'shared-model'):
+        info = DISPOSITIONS_PATH.lstat()
+    except FileNotFoundError:
+        DISPOSITIONS_PATH.mkdir(mode=0o700)
+        info = DISPOSITIONS_PATH.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError('Unsafe firewall disposition directory')
+
+
+def write_disposition(directory, name, record):
+    """A Root receipt next to the record it disposes of: the record is kept, never deleted."""
+    dispositions_directory()
+    fd = os.open(DISPOSITIONS_PATH, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        target = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
+        with os.fdopen(target, 'w', encoding='utf-8') as stream:
+            json.dump(record, stream, sort_keys=True)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return DISPOSITIONS_PATH / name
+
+
+def closed_fallback_record(directory):
+    if not os.path.lexists(STATE / CLOSED_FALLBACK):
+        return None
+    fd = os.open(CLOSED_FALLBACK, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError('Unsafe closed fallback record')
+        return json.loads(stream.read(65537))
+
+
+def disposition(action):
+    """The Root-authorized way out of a restore the product refuses to continue by itself.
+
+    abandon-restore / complete-restore: a boot restore interrupted on another boot left pending.json, and every
+    later restore refuses it as belonging to different inputs, Root, boot or namespace (R342). The record is
+    checked, kept under dispositions/ with a receipt, and the site rules are either left to the next boot
+    (abandon) or restored right now (complete).
+    adopt-publication: the publication history is complete but was written under another Root scope, because
+    the root device number changed (R374). Every record is verified against the scope it was written under;
+    only then does a receipt let the boot restore accept the history again."""
+    if os.geteuid() != 0:
+        raise ValueError('A firewall disposition requires Root')
+    if action == 'adopt-publication':
+        return adopt_publication()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from kura_firewall_maintenance import pending_publication
+    finally:
+        sys.path.pop(0)
+    with boot_state(True) as directory:
+        pending = saved_record('pending.json', directory)
+        fallback = closed_fallback_record(directory)
+        if action == 'status':
+            return {'schema': 1, 'boot': boot_id(), 'pendingRestore': pending, 'closedFallback': fallback,
+                    'pendingPublication': pending_publication()}
+        if pending is None:
+            raise ValueError('No pending boot restore to dispose of')
+        operation = pending.get('operationId') if isinstance(pending, dict) else None
+        if (not isinstance(pending, dict) or pending.get('schema') != 1 or not isinstance(operation, str)
+                or str(uuid.UUID(operation)) != operation):
+            raise ValueError('Invalid pending firewall restore record')
+        name = str(uuid.uuid4())
+        record = {'schema': 1, 'action': action, 'boot': boot_id(), 'time': time.time(), 'pending': pending,
+                  'closedFallback': fallback}
+        dispositions_directory()
+        os.rename('pending.json', DISPOSITIONS + '/' + name + '.pending.json', src_dir_fd=directory, dst_dir_fd=directory)
+        receipt = write_disposition(directory, name + '.json', record)
+        os.fsync(directory)
+    if action == 'complete-restore':
+        record['restore'] = restore('networking')
+        rewrite_disposition(receipt, record)
+    record['receipt'] = str(receipt.relative_to(STATE.parent))
+    return record
+
+
+def rewrite_disposition(receipt, record):
+    fd = os.open(receipt, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+        json.dump(record, stream, sort_keys=True)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def adopt_publication():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from kura_firewall_maintenance import complete_publication, pending_publication, publication_scope, read_record
+    finally:
+        sys.path.pop(0)
+    history = STATE.parent / 'publication'
+    # Read the settled state before this function holds the directory lock: pending_publication takes it itself.
+    settled = not pending_publication(history)
+    for parent in reversed(history.parents):
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o022:
+            raise ValueError('Unsafe firewall publication directory')
+    fd = os.open(history, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError('Unsafe firewall publication directory')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        names = os.listdir(fd)
+        intents = sorted(name.split('.')[0] for name in names if name.endswith('.intent'))
+        results = {name.split('.')[0] for name in names if name.endswith('.result')}
+        scopes = set()
+        for operation in intents:
+            try:
+                intent = json.loads(read_record(fd, operation + '.intent'))
+                if not isinstance(intent, dict):
+                    raise ValueError('Invalid firewall publication intent')
+                own = intent.get('rootScope')
+                complete = own is not None and complete_publication(fd, operation, own)
+            except (OSError, TypeError, KeyError, RecursionError) as error:
+                raise ValueError(f'Firewall publication {operation} cannot be verified: {error}') from error
+            if not complete:
+                raise ValueError(f'Firewall publication {operation} is not complete under the scope it was written in')
+            scopes.add(own)
+        if not intents or set(intents) != results or any(not re.fullmatch(r'[0-9a-f-]{36}\.(intent|result|staged|adopt)', n) for n in names):
+            raise ValueError('The firewall publication history is not a complete set of intents and results')
+        current = publication_scope(info)
+        if scopes == {current} or settled:
+            # written under the current scope already, or adopted by an earlier receipt
+            return {'schema': 1, 'action': 'adopt-publication', 'alreadyCurrent': True, 'count': len(intents)}
+        record = {'schema': 1, 'fromScopes': sorted(scopes), 'toScope': current, 'count': len(intents),
+                  'boot': boot_id(), 'time': time.time()}
+        name = str(uuid.uuid4()) + '.adopt'
+        target = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
+        with os.fdopen(target, 'w', encoding='utf-8') as stream:
+            json.dump(record, stream, sort_keys=True)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fsync(fd)
+        record['receipt'] = 'publication/' + name
+        return record
+    finally:
+        os.close(fd)
+
+
+def main():
+    profile = sys.argv[1] if len(sys.argv) == 2 else None
+    dispositions = {'disposition-status': 'status', 'disposition-abandon-restore': 'abandon-restore',
+                    'disposition-complete-restore': 'complete-restore', 'disposition-adopt-publication': 'adopt-publication'}
+    try:
+        if os.geteuid() != 0 or len(sys.argv) != 2 or profile not in (
+                'networking', 'firewall-only', 'shared-model', *dispositions):
             raise ValueError('Invalid site firewall boot entrypoint')
+        if profile in dispositions:
+            with dpkg_idle():
+                print(json.dumps(disposition(dispositions[profile]), sort_keys=True))
+            return
         with dpkg_idle():
-            if sys.argv[1] == 'shared-model':
+            if profile == 'shared-model':
                 print(json.dumps(shared_boot_model(), ensure_ascii=False, separators=(',', ':')))
             else:
-                print(restore(sys.argv[1]))
+                print(restore(profile))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'Cannot restore site firewall rules: {error}', file=sys.stderr)
+        if profile in ('networking', 'firewall-only') and not agent_owns_firewall():
+            # The restore was refused: the site rules are not in effect and the Kura publications of this boot
+            # are refused too. Leave the kernel closed instead of open, and say so (R374: a Root whose device
+            # number changed; R342: an interrupted restore; anything else that stops the restore).
+            try:
+                applied = apply_closed_fallback(str(error))
+                print('Closed fallback rules applied until the site rules can be restored again: '
+                      f'{ {family: len(rules) for family, rules in applied.items()} }', file=sys.stderr)
+            except (OSError, ValueError, subprocess.SubprocessError) as fallback_error:
+                print(f'Closed fallback rules could not be applied: {fallback_error}', file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()
