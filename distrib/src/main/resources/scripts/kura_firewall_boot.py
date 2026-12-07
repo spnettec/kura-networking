@@ -559,8 +559,8 @@ def restore_and_record(directory, binding, steps, native=None):
     if os.path.lexists(STATE / receipt):
         raise ValueError('Original completed firewall boot record already exists')
     os.rename('pending.json', receipt, src_dir_fd=directory, dst_dir_fd=directory)
-    if os.path.lexists(STATE / CLOSED_FALLBACK):
-        os.unlink(CLOSED_FALLBACK, dir_fd=directory)      # the site rules are back; the gateway is no longer closed
+    if os.path.lexists(STATE / REFUSED):
+        os.unlink(REFUSED, dir_fd=directory)      # the site rules are back: the refusal of an earlier boot is over
     os.fsync(directory)
 
 
@@ -645,58 +645,38 @@ def restore(profile):
     return ' '.join(forwarding)
 
 
-CLOSED_FALLBACK = 'closed-fallback.json'
 DISPOSITIONS = 'dispositions'
 DISPOSITIONS_PATH = STATE / DISPOSITIONS
-FALLBACK_ACCEPT = (
-    ('INPUT', '-i', 'lo'),
-    ('INPUT', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED'),
-    ('INPUT', '-p', 'icmp'),
-    ('INPUT', '-p', 'udp', '--dport', '68'),      # DHCP client
-    ('INPUT', '-p', 'tcp', '--dport', '22'),      # the operator's way in when nothing else answers
-)
+REFUSED = 'refused.json'
 
 
-def closed_fallback_rules(family):
-    """A refused restore leaves the kernel with whatever the boot produced, which is no filtering at all.
-    The gateway then runs open until the next boot pairs its Root again. Until then it runs closed:
-    loopback, replies to its own connections (the management channel is an outbound connection of the
-    agent), ICMP, the DHCP client and SSH. User decision of 2026-12-07."""
-    rules = []
-    if family == 'ip6tables':
-        rules.append(('INPUT', '-p', 'ipv6-icmp'))  # neighbour discovery is not optional
-    rules.extend(FALLBACK_ACCEPT)
-    # Every rule is an accept. A rule without a target only counts: with INPUT at DROP that is a closed loopback
-    # too, and the Kura recovery listener, the local REST and every reply to the agent are gone (R380, first build).
-    return [tuple(rule) + ('-j', 'ACCEPT') for rule in rules]
-
-
-def apply_closed_fallback(reason):
-    """Run with the lock of a site restore refused. Returns the applied rules for the receipt."""
-    applied = {}
-    for family in FAMILIES:
-        binary = shutil.which(family, path=ENVIRONMENT['PATH'])
-        if binary is None:
-            continue
-        commands = [['-w', '5', '-P', 'INPUT', 'DROP'], ['-w', '5', '-P', 'FORWARD', 'DROP'],
-                    ['-w', '5', '-P', 'OUTPUT', 'ACCEPT'], ['-w', '5', '-F'], ['-w', '5', '-X']]
-        for table in ('nat', 'mangle', 'raw'):
-            commands.extend((['-w', '5', '-t', table, '-F'], ['-w', '5', '-t', table, '-X']))
-        rules = []
-        for rule in closed_fallback_rules(family):
-            commands.append(['-w', '5', '-A'] + list(rule))
-            rules.append(list(rule))
-        for command in commands:
-            subprocess.run([binary] + command, env=ENVIRONMENT, stdout=sys.stderr, check=True, timeout=30)
-        applied[family] = rules
-    record = {'schema': 1, 'reason': reason, 'applied': applied,
-              'forwarding': {str(path): path.read_text().strip() for path in FORWARDING if os.path.exists(path)}}
+def record_refusal(reason, profile):
+    """Run with the lock of a site restore refused. User decision of 2026-12-08: a boot whose site rules could not be
+    restored does not close the gateway - nothing is filtered and nothing is blocked, the LAN services and the
+    management channel keep answering - and the refusal is recorded and reported. The kernel is left as the boot
+    produced it (no rule, every policy ACCEPT): the two known refusals, a publication history of another Root scope
+    (R374) and a restore record of another boot (R342), happen before any rule is applied."""
+    root = os.stat('/')
+    record = {'schema': 1, 'reason': reason, 'profile': profile, 'boot': boot_id(), 'root': [root.st_dev, root.st_ino],
+              'time': time.time()}
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    target = STATE / CLOSED_FALLBACK
-    with open(target, 'w', opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
-        json.dump(record, stream, sort_keys=True)
-        stream.write('\n')
-    return applied
+    fd, path = tempfile.mkstemp(prefix='.refused-', dir=STATE)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(record, stream, sort_keys=True)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(path, STATE / REFUSED)
+    finally:
+        if os.path.lexists(path):
+            os.unlink(path)
+    directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return record
 
 
 def boot_id():
@@ -730,14 +710,14 @@ def write_disposition(directory, name, record):
     return DISPOSITIONS_PATH / name
 
 
-def closed_fallback_record(directory):
-    if not os.path.lexists(STATE / CLOSED_FALLBACK):
+def refused_record(directory):
+    if not os.path.lexists(STATE / REFUSED):
         return None
-    fd = os.open(CLOSED_FALLBACK, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+    fd = os.open(REFUSED, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
-            raise ValueError('Unsafe closed fallback record')
+            raise ValueError('Unsafe refused-restore record')
         return json.loads(stream.read(65537))
 
 
@@ -751,7 +731,7 @@ def disposition(action):
     A history written under another Root scope (R374: the root device number of an overlay changed) has no
     disposition here: the native worker proves every record against the scope it computes itself, refuses a
     receipt it does not know and conflicts with a kernel it did not fill (R380, attempts 2 and 3). Such a boot
-    stays closed until a boot pairs its Root again."""
+    is left open with the refusal recorded until a boot pairs its Root again."""
     if os.geteuid() != 0:
         raise ValueError('A firewall disposition requires Root')
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -761,9 +741,9 @@ def disposition(action):
         sys.path.pop(0)
     with boot_state(True) as directory:
         pending = saved_record('pending.json', directory)
-        fallback = closed_fallback_record(directory)
+        refused = refused_record(directory)
         if action == 'status':
-            return {'schema': 1, 'boot': boot_id(), 'pendingRestore': pending, 'closedFallback': fallback,
+            return {'schema': 1, 'boot': boot_id(), 'pendingRestore': pending, 'refusedRestore': refused,
                     'pendingPublication': pending_publication()}
         if pending is None:
             raise ValueError('No pending boot restore to dispose of')
@@ -773,7 +753,7 @@ def disposition(action):
             raise ValueError('Invalid pending firewall restore record')
         name = str(uuid.uuid4())
         record = {'schema': 1, 'action': action, 'boot': boot_id(), 'time': time.time(), 'pending': pending,
-                  'closedFallback': fallback}
+                  'refusedRestore': refused}
         dispositions_directory()
         os.rename('pending.json', DISPOSITIONS + '/' + name + '.pending.json', src_dir_fd=directory, dst_dir_fd=directory)
         receipt = write_disposition(directory, name + '.json', record)
@@ -817,16 +797,18 @@ def main():
         print(f'Cannot restore site firewall rules: {error}', file=sys.stderr)
         if attempted and profile in ('networking', 'firewall-only') and not agent_owns_firewall():
             # The restore was refused: the site rules are not in effect and the Kura publications of this boot
-            # are refused too. (A call that could not even take the package lock changed nothing and closes
-            # nothing: package maintenance may be restoring by itself.)
-            # are refused too. Leave the kernel closed instead of open, and say so (R374: a Root whose device
-            # number changed; R342: an interrupted restore; anything else that stops the restore).
+            # are refused too. (A call that could not even take the package lock changed nothing and records
+            # nothing: package maintenance may be restoring by itself.) The gateway is left open - nothing is
+            # filtered and nothing is blocked - and the refusal is recorded (user decision of 2026-12-08;
+            # R374: a Root whose device number changed; R342: an interrupted restore; anything else that stops
+            # the restore).
             try:
-                applied = apply_closed_fallback(str(error))
-                print('Closed fallback rules applied until the site rules can be restored again: '
-                      f'{ {family: len(rules) for family, rules in applied.items()} }', file=sys.stderr)
-            except (OSError, ValueError, subprocess.SubprocessError) as fallback_error:
-                print(f'Closed fallback rules could not be applied: {fallback_error}', file=sys.stderr)
+                record = record_refusal(str(error), profile)
+                print('Site firewall rules were not restored; the gateway is left open (nothing is filtered, '
+                      'nothing is blocked) and the refusal is recorded: '
+                      f'{STATE / REFUSED} ({record["boot"]})', file=sys.stderr)
+            except (OSError, ValueError, subprocess.SubprocessError) as record_error:
+                print(f'The refusal could not be recorded: {record_error}', file=sys.stderr)
         sys.exit(1)
 
 

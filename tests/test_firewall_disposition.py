@@ -125,7 +125,7 @@ class DispositionTest(unittest.TestCase):
 
     def test_status_reports_both_kinds_of_pending_state(self):
         self.assertEqual(boot.disposition('status'), {'schema': 1, 'boot': '0f0f0f0f-1111-2222-3333-444444444444', 'pendingRestore': None,
-                                                     'closedFallback': None, 'pendingPublication': False})
+                                                     'refusedRestore': None, 'pendingPublication': False})
         record = self.pending()
         self.assertEqual(boot.disposition('status')['pendingRestore'], record)
 
