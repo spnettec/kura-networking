@@ -55,6 +55,8 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     private SystemService system;
     private volatile org.eclipse.kura.configuration.metatype.OCDService ocds;
     private volatile org.eclipse.kura.core.inventory.InventoryHandlerV1 inventory;
+    /** An Agent whose allowlist predates the catalog refuses the whole registration; it then gets the base methods. */
+    private volatile boolean catalogOffered = true;
     private final Semaphore outgoing = new Semaphore(4);
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
 
@@ -265,6 +267,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     private void connectLoop() {
         while (this.running) {
             Session active = null;
+            final boolean offeredCatalog = this.catalogOffered;
             try (SocketChannel current = SocketChannel.open(StandardProtocolFamily.UNIX)) {
                 this.connecting = current;
                 var handshakeDeadline = this.deadlines.schedule(() -> close(current), 5, TimeUnit.SECONDS);
@@ -276,8 +279,8 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 JsonArray methods = new JsonArray(); methods.add("kura.configuration.list"); methods.add("kura.snapshot.list");
                 methods.add("kura.configuration.get");
                 // the read-only catalog of the gateway (R389 first batch): every read is registered, a missing
-                // service answers UNSUPPORTED
-                for (String method : CatalogReads.METHODS) { methods.add(method); }
+                // service answers UNSUPPORTED; an Agent that does not know them gets the registration without them
+                if (this.catalogOffered) { for (String method : CatalogReads.METHODS) { methods.add(method); } }
                 methods.add("kura.network.roles");
                 methods.add("kura.firewall.source");
                 // DS can bind the writer after registration. The handler
@@ -329,7 +332,10 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                     }); } catch (RejectedExecutionException e) { owner.send(error(frame, "RESOURCE_EXHAUSTED")); }
                 }
             } catch (Exception e) {
-                if (this.running) { LOG.debug("Local management bridge disconnected: {}", e.getClass().getSimpleName()); }
+                if (offeredCatalog && e instanceof IOException && "registration rejected".equals(e.getMessage())) {
+                    this.catalogOffered = false;
+                    LOG.info("Local management bridge: this Agent does not accept the catalog methods; registering without them");
+                } else if (this.running) { LOG.debug("Local management bridge disconnected: {}", e.getClass().getSimpleName()); }
             } finally {
                 if (active != null) { active.close(); }
                 this.session = null;

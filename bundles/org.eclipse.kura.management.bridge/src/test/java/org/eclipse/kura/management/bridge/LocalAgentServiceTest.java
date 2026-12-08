@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -258,6 +259,34 @@ class LocalAgentServiceTest {
         this.bridge.setNetworkWriterStateService(writer);
         bound.countDown();
         remote.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void anAgentThatRefusesTheCatalogMethodsGetsTheRegistrationWithoutThem() throws Exception {
+        List<String> offered = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        this.bridge.activate();
+        Future<?> remote = this.threads.submit(() -> {
+            try (SocketChannel channel = this.server.accept()) {
+                JsonObject registration = FrameCodec.read(channel);
+                offered.add(registration.getAsJsonObject("params").getAsJsonArray("methods").toString());
+                JsonObject refused = registration.deepCopy(); refused.addProperty("kind", "response"); refused.remove("params");
+                refused.addProperty("error", "UNSUPPORTED");
+                FrameCodec.write(channel, refused);
+            }
+            try (SocketChannel channel = this.server.accept()) {
+                JsonObject registration = FrameCodec.read(channel);
+                offered.add(registration.getAsJsonObject("params").getAsJsonArray("methods").toString());
+                JsonObject result = new JsonObject(); result.addProperty("registered", true);
+                FrameCodec.write(channel, reply(registration, result));
+                await(this.bridge::isConnected);
+            }
+            return null;
+        });
+        remote.get(8, TimeUnit.SECONDS);
+        assertEquals(2, offered.size());
+        assertTrue(offered.get(0).contains("\"kura.inventory.bundles\"") && offered.get(0).contains("\"kura.configuration.list\""));
+        assertFalse(offered.get(1).contains("\"kura.inventory.bundles\""));
+        assertTrue(offered.get(1).contains("\"kura.configuration.list\"") && offered.get(1).contains("\"kura.snapshot.list\""));
     }
 
     @Test
