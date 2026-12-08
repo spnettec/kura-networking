@@ -9,4 +9,6 @@
   <reference name="NetworkWriterStateService" interface="org.eclipse.kura.net.transaction.NetworkWriterStateService" cardinality="0..1" policy="dynamic" bind="setNetworkWriterStateService" unbind="unsetNetworkWriterStateService"/>
   <reference name="CryptoService" interface="org.eclipse.kura.crypto.CryptoService" cardinality="0..1" policy="dynamic" bind="setCryptoService" unbind="unsetCryptoService"/>
   <reference name="SystemService" interface="org.eclipse.kura.system.SystemService" cardinality="0..1" policy="static" policy-option="greedy" bind="setSystemService"/>
+  <reference name="OCDService" interface="org.eclipse.kura.configuration.metatype.OCDService" cardinality="0..1" policy="dynamic" bind="setOcdService" unbind="unsetOcdService"/>
+  <reference name="InventoryHandlerV1" interface="org.eclipse.kura.core.inventory.InventoryHandlerV1" cardinality="0..1" policy="dynamic" bind="setInventoryHandler" unbind="unsetInventoryHandler"/>
 </scr:component>

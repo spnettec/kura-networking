@@ -53,6 +53,8 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     private OrdinaryStartupCommand ordinaryProbe;
     private volatile ConfigurationOutcome outcomes;
     private SystemService system;
+    private volatile org.eclipse.kura.configuration.metatype.OCDService ocds;
+    private volatile org.eclipse.kura.core.inventory.InventoryHandlerV1 inventory;
     private final Semaphore outgoing = new Semaphore(4);
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
 
@@ -152,6 +154,10 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     }
     void setOutcomeStore(ConfigurationOutcome value) { this.outcomes = value; }
     public void setSystemService(SystemService value) { this.system = value; }
+    public void setOcdService(org.eclipse.kura.configuration.metatype.OCDService value) { this.ocds = value; }
+    public void unsetOcdService(org.eclipse.kura.configuration.metatype.OCDService value) { if (this.ocds == value) { this.ocds = null; } }
+    public void setInventoryHandler(org.eclipse.kura.core.inventory.InventoryHandlerV1 value) { this.inventory = value; }
+    public void unsetInventoryHandler(org.eclipse.kura.core.inventory.InventoryHandlerV1 value) { if (this.inventory == value) { this.inventory = null; } }
     public void activate() {
         if (this.outcomes == null) { this.outcomes = ConfigurationOutcome.configured(this.system); }
         this.running = true;
@@ -269,6 +275,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 JsonObject registration = request("register", "kura.register");
                 JsonArray methods = new JsonArray(); methods.add("kura.configuration.list"); methods.add("kura.snapshot.list");
                 methods.add("kura.configuration.get");
+                // the read-only catalog of the gateway (R389 first batch): every read is registered, a missing
+                // service answers UNSUPPORTED
+                for (String method : CatalogReads.METHODS) { methods.add(method); }
                 methods.add("kura.network.roles");
                 methods.add("kura.firewall.source");
                 // DS can bind the writer after registration. The handler
@@ -450,6 +459,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
             catch(IllegalArgumentException e){return error(frame,"CONFLICT");}
             catch(Exception e){return unavailable(frame,frame.get("method").getAsString(),e);}
         }
+        if (CatalogReads.handles(frame.get("method").getAsString())) {
+            return CatalogReads.handle(frame, new CatalogReads.Services(this.configuration, this.ocds, this.system, this.inventory));
+        }
         JsonObject reply = response(frame);
         ConfigurationService service = this.configuration;
         if (service == null) { return error(frame, "KURA_UNAVAILABLE"); }
@@ -588,7 +600,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         JsonObject frame = new JsonObject(); frame.addProperty("version", 1); frame.addProperty("kind", kind);
         frame.addProperty("requestId", UUID.randomUUID().toString()); frame.addProperty("method", method); return frame;
     }
-    private static JsonObject response(JsonObject frame) {
+    static JsonObject response(JsonObject frame) {
         JsonObject reply = frame.deepCopy(); reply.addProperty("kind", "response"); reply.remove("params"); return reply;
     }
     private JsonObject readOutcome(JsonObject frame) {
@@ -606,7 +618,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
             return reply;
         } catch (RuntimeException | java.io.IOException e) { return error(frame, "OUTCOME_UNKNOWN"); }
     }
-    private static JsonObject error(JsonObject frame, String code) { JsonObject reply = response(frame); reply.addProperty("error", code); return reply; }
+    static JsonObject error(JsonObject frame, String code) { JsonObject reply = response(frame); reply.addProperty("error", code); return reply; }
     /** The Agent only receives KURA_UNAVAILABLE for these reads; the cause belongs in this log. */
     private static JsonObject unavailable(JsonObject frame, String method, Exception e) {
         LOG.warn("Management bridge read {} refused with KURA_UNAVAILABLE: {}", method, e.toString(), e);
