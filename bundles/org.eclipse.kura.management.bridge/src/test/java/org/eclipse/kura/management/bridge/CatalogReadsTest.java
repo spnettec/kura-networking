@@ -23,8 +23,12 @@ import org.eclipse.kura.configuration.metatype.Scalar;
 import org.eclipse.kura.core.inventory.InventoryHandlerV1;
 import org.eclipse.kura.message.KuraPayload;
 import org.eclipse.kura.message.KuraResponsePayload;
+import org.eclipse.kura.security.keystore.KeystoreService;
+import org.eclipse.kura.security.tamper.detection.TamperDetectionService;
+import org.eclipse.kura.security.tamper.detection.TamperStatus;
 import org.eclipse.kura.system.ExtendedProperties;
 import org.eclipse.kura.system.SystemService;
+import org.eclipse.kura.type.TypedValues;
 import org.junit.jupiter.api.Test;
 
 /** The read-only catalog: the upstream REST calls, answered with the bridge's own bounded projection. */
@@ -179,9 +183,50 @@ class CatalogReadsTest {
     }
 
     @Test void everyCatalogMethodIsRegisteredAndNothingElseIsHandled() {
-        assertEquals(12, CatalogReads.METHODS.size());
+        assertEquals(16, CatalogReads.METHODS.size());
         assertTrue(CatalogReads.handles("kura.snapshot.get"));
+        assertTrue(CatalogReads.handles("kura.tamper.list"));
+        assertTrue(CatalogReads.handles("kura.tamper.status"));
+        assertTrue(CatalogReads.handles("kura.keystore.list"));
+        assertTrue(CatalogReads.handles("kura.keystore.entries"));
         assertFalse(CatalogReads.handles("kura.configuration.update"));
         assertFalse(CatalogReads.handles("kura.snapshot.rollback"));
+    }
+
+    @Test void tamperAndKeystoreReadsProjectMetadataWithoutSecrets() throws Exception {
+        TamperDetectionService tamper = mock(TamperDetectionService.class);
+        when(tamper.getDisplayName()).thenReturn("Enclosure Sensor");
+        when(tamper.getTamperStatus()).thenReturn(new TamperStatus(true, Map.of("timestamp", TypedValues.newLongValue(123456L))));
+
+        KeystoreService ksService = mock(KeystoreService.class);
+        java.security.KeyStore ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+        ks.load(null, null);
+        when(ksService.getKeyStore()).thenReturn(ks);
+        javax.crypto.SecretKey secret = new javax.crypto.spec.SecretKeySpec(new byte[16], "AES");
+        when(ksService.getEntries()).thenReturn(Map.of("my-secret", new java.security.KeyStore.SecretKeyEntry(secret)));
+
+        CatalogReads.Services all = new CatalogReads.Services(
+                this.configuration, this.ocds, this.system, this.inventory,
+                Map.of("tamper.1", tamper), Map.of("ks.1", ksService));
+
+        JsonArray tamperList = call("kura.tamper.list", object(p -> { }), all).getAsJsonArray("result");
+        assertEquals(1, tamperList.size());
+        assertEquals("tamper.1", tamperList.get(0).getAsJsonObject().get("pid").getAsString());
+        assertTrue(tamperList.get(0).getAsJsonObject().get("tampered").getAsBoolean());
+        assertEquals(123456L, tamperList.get(0).getAsJsonObject().getAsJsonObject("properties").get("timestamp").getAsLong());
+
+        JsonObject tamperOne = call("kura.tamper.status", object(p -> p.addProperty("pid", "tamper.1")), all).getAsJsonObject("result");
+        assertEquals("Enclosure Sensor", tamperOne.get("displayName").getAsString());
+        assertEquals("NOT_FOUND", call("kura.tamper.status", object(p -> p.addProperty("pid", "missing")), all).get("error").getAsString());
+
+        JsonArray ksList = call("kura.keystore.list", object(p -> { }), all).getAsJsonArray("result");
+        assertEquals(1, ksList.size());
+        assertEquals("ks.1", ksList.get(0).getAsJsonObject().get("keystoreServicePid").getAsString());
+
+        JsonArray entries = call("kura.keystore.entries", object(p -> p.addProperty("keystoreServicePid", "ks.1")), all).getAsJsonArray("result");
+        assertEquals(1, entries.size());
+        assertEquals("SECRET_KEY", entries.get(0).getAsJsonObject().get("type").getAsString());
+        assertEquals("AES", entries.get(0).getAsJsonObject().get("algorithm").getAsString());
+        assertNull(entries.get(0).getAsJsonObject().get("encoded"));
     }
 }

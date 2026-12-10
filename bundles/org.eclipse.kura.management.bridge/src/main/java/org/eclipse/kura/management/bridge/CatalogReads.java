@@ -7,6 +7,10 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,7 +27,11 @@ import org.eclipse.kura.configuration.metatype.OCDService;
 import org.eclipse.kura.core.inventory.InventoryHandlerV1;
 import org.eclipse.kura.message.KuraPayload;
 import org.eclipse.kura.message.KuraResponsePayload;
+import org.eclipse.kura.security.keystore.KeystoreService;
+import org.eclipse.kura.security.tamper.detection.TamperDetectionService;
+import org.eclipse.kura.security.tamper.detection.TamperStatus;
 import org.eclipse.kura.system.SystemService;
+import org.eclipse.kura.type.TypedValue;
 
 /**
  * Read-only catalog of the gateway for the center: the service calls the upstream REST resources make
@@ -36,7 +44,8 @@ final class CatalogReads {
             "kura.configuration.factoryPids", "kura.factory.list", "kura.factory.definition", "kura.configuration.default",
             "kura.snapshot.get", "kura.inventory.summary", "kura.inventory.bundles", "kura.inventory.deploymentPackages",
             "kura.inventory.systemPackages", "kura.system.kuraProperties", "kura.system.frameworkProperties",
-            "kura.system.extendedProperties");
+            "kura.system.extendedProperties", "kura.tamper.list", "kura.tamper.status",
+            "kura.keystore.list", "kura.keystore.entries");
     /** The Core handler's JSON for the whole inventory is a few KiB; anything larger is not passed on unexamined. */
     static final int MAX_INVENTORY_BYTES = 512 * 1024;
     /** A snapshot is answered as component views; FrameCodec carries one MiB. */
@@ -50,9 +59,18 @@ final class CatalogReads {
         final OCDService ocds;
         final SystemService system;
         final InventoryHandlerV1 inventory;
+        final Map<String, TamperDetectionService> tamperServices;
+        final Map<String, KeystoreService> keystoreServices;
 
         Services(ConfigurationService configuration, OCDService ocds, SystemService system, InventoryHandlerV1 inventory) {
+            this(configuration, ocds, system, inventory, Collections.emptyMap(), Collections.emptyMap());
+        }
+
+        Services(ConfigurationService configuration, OCDService ocds, SystemService system, InventoryHandlerV1 inventory,
+                Map<String, TamperDetectionService> tamperServices, Map<String, KeystoreService> keystoreServices) {
             this.configuration = configuration; this.ocds = ocds; this.system = system; this.inventory = inventory;
+            this.tamperServices = tamperServices == null ? Collections.emptyMap() : tamperServices;
+            this.keystoreServices = keystoreServices == null ? Collections.emptyMap() : keystoreServices;
         }
     }
 
@@ -251,6 +269,65 @@ final class CatalogReads {
                     reply.add("result", result);
                     return reply;
                 }
+                case "kura.tamper.list": {
+                    keys(params);
+                    JsonArray result = new JsonArray();
+                    for (Map.Entry<String, TamperDetectionService> entry : new TreeMap<>(services.tamperServices).entrySet()) {
+                        result.add(tamperView(entry.getKey(), entry.getValue()));
+                    }
+                    reply.add("result", result);
+                    return reply;
+                }
+                case "kura.tamper.status": {
+                    keys(params, "pid");
+                    String targetPid = pid(params, "pid");
+                    TamperDetectionService tamper = services.tamperServices.get(targetPid);
+                    if (tamper == null) { return ManagementBridge.error(frame, "NOT_FOUND"); }
+                    reply.add("result", tamperView(targetPid, tamper));
+                    return reply;
+                }
+                case "kura.keystore.list": {
+                    keys(params);
+                    JsonArray result = new JsonArray();
+                    for (Map.Entry<String, KeystoreService> entry : new TreeMap<>(services.keystoreServices).entrySet()) {
+                        JsonObject item = new JsonObject();
+                        item.add("keystoreServicePid", text(entry.getKey(), 512));
+                        try {
+                            KeyStore ks = entry.getValue().getKeyStore();
+                            item.add("type", ks == null ? JsonNull.INSTANCE : text(ks.getType(), 128));
+                            item.addProperty("size", ks == null ? 0 : ks.size());
+                        } catch (Exception e) {
+                            item.add("type", JsonNull.INSTANCE);
+                            item.addProperty("size", 0);
+                            item.addProperty("unavailable", true);
+                        }
+                        result.add(item);
+                    }
+                    reply.add("result", result);
+                    return reply;
+                }
+                case "kura.keystore.entries": {
+                    keys(params, "keystoreServicePid");
+                    String filterPid = params.has("keystoreServicePid") ? pid(params, "keystoreServicePid") : null;
+                    if (filterPid != null && !services.keystoreServices.containsKey(filterPid)) {
+                        return ManagementBridge.error(frame, "NOT_FOUND");
+                    }
+                    JsonArray result = new JsonArray();
+                    int totalEntries = 0;
+                    for (Map.Entry<String, KeystoreService> ksEntry : new TreeMap<>(services.keystoreServices).entrySet()) {
+                        String ksPid = ksEntry.getKey();
+                        if (filterPid != null && !filterPid.equals(ksPid)) { continue; }
+                        Map<String, KeyStore.Entry> entries = ksEntry.getValue().getEntries();
+                        if (entries == null) { continue; }
+                        for (Map.Entry<String, KeyStore.Entry> itemEntry : new TreeMap<>(entries).entrySet()) {
+                            totalEntries++;
+                            if (totalEntries > MAX_COMPONENTS) { return ManagementBridge.error(frame, "RESOURCE_EXHAUSTED"); }
+                            result.add(keystoreEntryView(ksPid, itemEntry.getKey(), itemEntry.getValue()));
+                        }
+                    }
+                    reply.add("result", result);
+                    return reply;
+                }
                 default: return ManagementBridge.error(frame, "FORBIDDEN");
             }
         } catch (ConfigurationView.Rejected e) {
@@ -343,5 +420,69 @@ final class CatalogReads {
         if (value == null) { return JsonNull.INSTANCE; }
         if (value.length() > limit || value.getBytes(StandardCharsets.UTF_8).length > limit) { throw new ConfigurationView.Rejected("RESOURCE_EXHAUSTED"); }
         return new JsonPrimitive(value);
+    }
+
+    private static JsonObject tamperView(String pid, TamperDetectionService service)
+            throws KuraException, ConfigurationView.Rejected {
+        JsonObject item = new JsonObject();
+        item.add("pid", text(pid, 512));
+        item.add("displayName", text(service.getDisplayName(), 512));
+        TamperStatus status = service.getTamperStatus();
+        item.addProperty("tampered", status != null && status.isDeviceTampered());
+        JsonObject props = new JsonObject();
+        if (status != null && status.getProperties() != null) {
+            for (Map.Entry<String, TypedValue<?>> entry : new TreeMap<>(status.getProperties()).entrySet()) {
+                TypedValue<?> tv = entry.getValue();
+                Object val = tv == null ? null : tv.getValue();
+                String key = text(entry.getKey(), 256).getAsString();
+                if (val == null) { props.add(key, JsonNull.INSTANCE); }
+                else if (val instanceof Boolean) { props.addProperty(key, (Boolean) val); }
+                else if (val instanceof Number) { props.addProperty(key, (Number) val); }
+                else if (val instanceof byte[]) { props.addProperty(key, ((byte[]) val).length + " bytes"); }
+                else { props.add(key, text(String.valueOf(val), 4096)); }
+            }
+        }
+        item.add("properties", props);
+        return item;
+    }
+
+    /** Metadata-only projection of a keystore entry; never exposes private or secret key material. */
+    private static JsonObject keystoreEntryView(String keystorePid, String alias, KeyStore.Entry entry)
+            throws ConfigurationView.Rejected {
+        JsonObject item = new JsonObject();
+        item.add("keystoreServicePid", text(keystorePid, 512));
+        item.add("alias", text(alias, 512));
+        Certificate cert = null;
+        if (entry instanceof KeyStore.PrivateKeyEntry) {
+            item.addProperty("type", "KEY_PAIR");
+            cert = ((KeyStore.PrivateKeyEntry) entry).getCertificate();
+        } else if (entry instanceof KeyStore.TrustedCertificateEntry) {
+            item.addProperty("type", "TRUSTED_CERTIFICATE");
+            cert = ((KeyStore.TrustedCertificateEntry) entry).getTrustedCertificate();
+        } else if (entry instanceof KeyStore.SecretKeyEntry) {
+            item.addProperty("type", "SECRET_KEY");
+            var key = ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+            if (key != null && key.getAlgorithm() != null) {
+                item.add("algorithm", text(key.getAlgorithm(), 128));
+            }
+        } else {
+            item.addProperty("type", "UNKNOWN");
+        }
+        if (cert instanceof X509Certificate) {
+            X509Certificate x509 = (X509Certificate) cert;
+            item.add("subjectDN", text(x509.getSubjectX500Principal().getName(), 1024));
+            item.add("issuerDN", text(x509.getIssuerX500Principal().getName(), 1024));
+            item.add("signatureAlgorithm", text(x509.getSigAlgName(), 128));
+            if (x509.getPublicKey() != null && x509.getPublicKey().getAlgorithm() != null) {
+                item.add("algorithm", text(x509.getPublicKey().getAlgorithm(), 128));
+            }
+            if (x509.getNotBefore() != null) {
+                item.addProperty("startDate", x509.getNotBefore().toInstant().toString());
+            }
+            if (x509.getNotAfter() != null) {
+                item.addProperty("expirationDate", x509.getNotAfter().toInstant().toString());
+            }
+        }
+        return item;
     }
 }

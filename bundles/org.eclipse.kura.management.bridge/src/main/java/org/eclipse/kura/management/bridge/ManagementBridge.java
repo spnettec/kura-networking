@@ -56,6 +56,8 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     private volatile org.eclipse.kura.configuration.metatype.OCDService ocds;
     private volatile org.eclipse.kura.core.inventory.InventoryHandlerV1 inventory;
     private volatile org.eclipse.kura.deployment.agent.DeploymentAgentService deploymentAgent;
+    private final ConcurrentHashMap<String, org.eclipse.kura.security.tamper.detection.TamperDetectionService> tamperServices = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, org.eclipse.kura.security.keystore.KeystoreService> keystoreServices = new ConcurrentHashMap<>();
     private final DeploymentCommands deployments = new DeploymentCommands();
     /** An Agent whose allowlist predates the catalog/deployment methods refuses the whole registration; it then gets the base methods. */
     private volatile boolean catalogOffered = true;
@@ -164,6 +166,30 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     public void unsetInventoryHandler(org.eclipse.kura.core.inventory.InventoryHandlerV1 value) { if (this.inventory == value) { this.inventory = null; } }
     public void setDeploymentAgentService(org.eclipse.kura.deployment.agent.DeploymentAgentService value) { this.deploymentAgent = value; }
     public void unsetDeploymentAgentService(org.eclipse.kura.deployment.agent.DeploymentAgentService value) { if (this.deploymentAgent == value) { this.deploymentAgent = null; } }
+    public void bindTamperDetectionService(org.eclipse.kura.security.tamper.detection.TamperDetectionService service, java.util.Map<String, Object> properties) {
+        String pid = servicePid(properties);
+        if (pid != null && service != null) { this.tamperServices.put(pid, service); }
+    }
+    public void unbindTamperDetectionService(org.eclipse.kura.security.tamper.detection.TamperDetectionService service, java.util.Map<String, Object> properties) {
+        String pid = servicePid(properties);
+        if (pid != null) { this.tamperServices.remove(pid, service); }
+    }
+    public void bindKeystoreService(org.eclipse.kura.security.keystore.KeystoreService service, java.util.Map<String, Object> properties) {
+        String pid = servicePid(properties);
+        if (pid != null && service != null) { this.keystoreServices.put(pid, service); }
+    }
+    public void unbindKeystoreService(org.eclipse.kura.security.keystore.KeystoreService service, java.util.Map<String, Object> properties) {
+        String pid = servicePid(properties);
+        if (pid != null) { this.keystoreServices.remove(pid, service); }
+    }
+    private static String servicePid(java.util.Map<String, Object> properties) {
+        if (properties == null) { return null; }
+        Object kuraPid = properties.get("kura.service.pid");
+        if (kuraPid instanceof String && !((String) kuraPid).isBlank()) { return (String) kuraPid; }
+        Object osgiPid = properties.get("service.pid");
+        if (osgiPid instanceof String && !((String) osgiPid).isBlank()) { return (String) osgiPid; }
+        return null;
+    }
     public void activate() {
         if (this.outcomes == null) { this.outcomes = ConfigurationOutcome.configured(this.system); }
         this.running = true;
@@ -474,7 +500,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
             catch(Exception e){return unavailable(frame,frame.get("method").getAsString(),e);}
         }
         if (CatalogReads.handles(frame.get("method").getAsString())) {
-            return CatalogReads.handle(frame, new CatalogReads.Services(this.configuration, this.ocds, this.system, this.inventory));
+            return CatalogReads.handle(frame, new CatalogReads.Services(
+                    this.configuration, this.ocds, this.system, this.inventory,
+                    this.tamperServices, this.keystoreServices));
         }
         if (DeploymentCommands.handles(frame.get("method").getAsString())) {
             return this.deployments.handle(frame, this.deploymentAgent);

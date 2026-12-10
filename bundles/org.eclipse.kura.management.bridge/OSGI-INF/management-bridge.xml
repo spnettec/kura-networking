@@ -12,4 +12,6 @@
   <reference name="OCDService" interface="org.eclipse.kura.configuration.metatype.OCDService" cardinality="0..1" policy="dynamic" bind="setOcdService" unbind="unsetOcdService"/>
   <reference name="InventoryHandlerV1" interface="org.eclipse.kura.core.inventory.InventoryHandlerV1" cardinality="0..1" policy="dynamic" bind="setInventoryHandler" unbind="unsetInventoryHandler"/>
   <reference name="DeploymentAgentService" interface="org.eclipse.kura.deployment.agent.DeploymentAgentService" cardinality="0..1" policy="dynamic" bind="setDeploymentAgentService" unbind="unsetDeploymentAgentService"/>
+  <reference name="TamperDetectionService" interface="org.eclipse.kura.security.tamper.detection.TamperDetectionService" cardinality="0..n" policy="dynamic" bind="bindTamperDetectionService" unbind="unbindTamperDetectionService"/>
+  <reference name="KeystoreService" interface="org.eclipse.kura.security.keystore.KeystoreService" cardinality="0..n" policy="dynamic" bind="bindKeystoreService" unbind="unbindKeystoreService"/>
 </scr:component>
