@@ -55,7 +55,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     private SystemService system;
     private volatile org.eclipse.kura.configuration.metatype.OCDService ocds;
     private volatile org.eclipse.kura.core.inventory.InventoryHandlerV1 inventory;
-    /** An Agent whose allowlist predates the catalog refuses the whole registration; it then gets the base methods. */
+    private volatile org.eclipse.kura.deployment.agent.DeploymentAgentService deploymentAgent;
+    private final DeploymentCommands deployments = new DeploymentCommands();
+    /** An Agent whose allowlist predates the catalog/deployment methods refuses the whole registration; it then gets the base methods. */
     private volatile boolean catalogOffered = true;
     private final Semaphore outgoing = new Semaphore(4);
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
@@ -160,6 +162,8 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     public void unsetOcdService(org.eclipse.kura.configuration.metatype.OCDService value) { if (this.ocds == value) { this.ocds = null; } }
     public void setInventoryHandler(org.eclipse.kura.core.inventory.InventoryHandlerV1 value) { this.inventory = value; }
     public void unsetInventoryHandler(org.eclipse.kura.core.inventory.InventoryHandlerV1 value) { if (this.inventory == value) { this.inventory = null; } }
+    public void setDeploymentAgentService(org.eclipse.kura.deployment.agent.DeploymentAgentService value) { this.deploymentAgent = value; }
+    public void unsetDeploymentAgentService(org.eclipse.kura.deployment.agent.DeploymentAgentService value) { if (this.deploymentAgent == value) { this.deploymentAgent = null; } }
     public void activate() {
         if (this.outcomes == null) { this.outcomes = ConfigurationOutcome.configured(this.system); }
         this.running = true;
@@ -182,6 +186,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         if (this.deadlines != null) { this.deadlines.shutdownNow(); }
         if (this.calls != null) { this.calls.shutdownNow(); }
         if (this.ordinaryProbe != null) { this.ordinaryProbe.close(); }
+        this.deployments.close();
     }
 
     @Override
@@ -280,7 +285,10 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 methods.add("kura.configuration.get");
                 // the read-only catalog of the gateway (R389 first batch): every read is registered, a missing
                 // service answers UNSUPPORTED; an Agent that does not know them gets the registration without them
-                if (this.catalogOffered) { for (String method : CatalogReads.METHODS) { methods.add(method); } }
+                if (this.catalogOffered) {
+                    for (String method : CatalogReads.METHODS) { methods.add(method); }
+                    for (String method : DeploymentCommands.METHODS) { methods.add(method); }
+                }
                 methods.add("kura.network.roles");
                 methods.add("kura.firewall.source");
                 // DS can bind the writer after registration. The handler
@@ -467,6 +475,9 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         }
         if (CatalogReads.handles(frame.get("method").getAsString())) {
             return CatalogReads.handle(frame, new CatalogReads.Services(this.configuration, this.ocds, this.system, this.inventory));
+        }
+        if (DeploymentCommands.handles(frame.get("method").getAsString())) {
+            return this.deployments.handle(frame, this.deploymentAgent);
         }
         JsonObject reply = response(frame);
         ConfigurationService service = this.configuration;

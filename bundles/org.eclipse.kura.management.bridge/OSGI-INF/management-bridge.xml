@@ -11,4 +11,5 @@
   <reference name="SystemService" interface="org.eclipse.kura.system.SystemService" cardinality="0..1" policy="static" policy-option="greedy" bind="setSystemService"/>
   <reference name="OCDService" interface="org.eclipse.kura.configuration.metatype.OCDService" cardinality="0..1" policy="dynamic" bind="setOcdService" unbind="unsetOcdService"/>
   <reference name="InventoryHandlerV1" interface="org.eclipse.kura.core.inventory.InventoryHandlerV1" cardinality="0..1" policy="dynamic" bind="setInventoryHandler" unbind="unsetInventoryHandler"/>
+  <reference name="DeploymentAgentService" interface="org.eclipse.kura.deployment.agent.DeploymentAgentService" cardinality="0..1" policy="dynamic" bind="setDeploymentAgentService" unbind="unsetDeploymentAgentService"/>
 </scr:component>
