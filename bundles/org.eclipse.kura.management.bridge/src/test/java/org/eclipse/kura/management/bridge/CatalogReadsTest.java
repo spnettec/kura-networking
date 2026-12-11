@@ -177,7 +177,7 @@ class CatalogReadsTest {
         assertEquals(2, framework.get("kuraSnapshotsCount").getAsInt());
         assertTrue(framework.get("biosVersion").isJsonNull());
         assertTrue(framework.get("internetConnectionStatus").isJsonNull());      // the mock has no status; null is passed as null
-        assertTrue(call("kura.system.extendedProperties", object(p -> { }), services()).get("result").isJsonNull());
+        assertEquals(0, call("kura.system.extendedProperties", object(p -> { }), services()).getAsJsonObject("result").size());
         assertEquals("UNSUPPORTED", call("kura.system.kuraProperties", object(p -> { }),
                 new CatalogReads.Services(this.configuration, this.ocds, null, this.inventory)).get("error").getAsString());
     }

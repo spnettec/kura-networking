@@ -252,7 +252,7 @@ final class CatalogReads {
                     keys(params);
                     SystemService service = system(services, frame);
                     Optional<org.eclipse.kura.system.ExtendedProperties> extended = service.getExtendedProperties();
-                    if (extended == null || !extended.isPresent()) { reply.add("result", JsonNull.INSTANCE); return reply; }
+                    if (extended == null || !extended.isPresent()) { reply.add("result", new JsonObject()); return reply; }
                     JsonObject result = new JsonObject();
                     result.add("version", text(extended.get().getVersion(), 256));
                     JsonObject groups = new JsonObject();
