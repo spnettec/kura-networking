@@ -314,6 +314,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 if (this.catalogOffered) {
                     for (String method : CatalogReads.METHODS) { methods.add(method); }
                     for (String method : DeploymentCommands.METHODS) { methods.add(method); }
+                    for (String method : AdminCommands.METHODS) { methods.add(method); }
                 }
                 methods.add("kura.network.roles");
                 methods.add("kura.firewall.source");
@@ -506,6 +507,10 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         }
         if (DeploymentCommands.handles(frame.get("method").getAsString())) {
             return this.deployments.handle(frame, this.deploymentAgent);
+        }
+        if (AdminCommands.handles(frame.get("method").getAsString())) {
+            return AdminCommands.handle(frame, new AdminCommands.Services(
+                    this.configuration, this.inventory, this.tamperServices, this.keystoreServices));
         }
         JsonObject reply = response(frame);
         ConfigurationService service = this.configuration;
