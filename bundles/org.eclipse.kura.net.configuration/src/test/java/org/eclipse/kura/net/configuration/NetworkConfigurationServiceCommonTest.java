@@ -43,6 +43,18 @@ public class NetworkConfigurationServiceCommonTest {
     private Map<String, Object> returnedProperties = new HashMap<>();
 
     @Test
+    void commaSeparatedListPropertiesAreSingleValued() throws KuraException {
+        givenFullProperties();
+        whenTocdIsRetrieved();
+        for (String id : List.of("net.interfaces", "net.interface.eno1.config.ip4.dnsServers",
+                "net.interface.eno1.config.ip4.winsServers", "net.interface.eno1.config.ip6.dnsServers")) {
+            AD attribute = this.ads.stream().filter(candidate -> candidate.getId().equals(id)).findFirst()
+                    .orElseThrow(() -> new AssertionError("Missing property " + id));
+            assertEquals(0, attribute.getCardinality(), id);
+        }
+    }
+
+    @Test
     public void dualStackMetadataHasUniqueIdsAndFamilySpecificStatusDefaults() throws KuraException {
         givenFullProperties();
         whenTocdIsRetrieved();
