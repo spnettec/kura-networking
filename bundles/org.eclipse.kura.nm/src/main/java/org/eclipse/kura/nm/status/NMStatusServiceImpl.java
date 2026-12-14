@@ -36,25 +36,30 @@ public class NMStatusServiceImpl implements NetworkStatusService, WifiScanReques
 
     private CommandExecutorService commandExecutorService;
 
-    private NMDbusConnector nmDbusConnector;
+    private volatile NMDbusConnector nmDbusConnector;
+    private final boolean ownsConnector;
 
     public void setCommandExecutorService(CommandExecutorService executorService) {
         this.commandExecutorService = executorService;
     }
 
     public NMStatusServiceImpl() {
-        try {
-            this.nmDbusConnector = NMDbusConnector.getInstance();
-        } catch (DBusExecutionException | DBusException e) {
-            logger.error("Cannot initialize NMDbusConnector due to: ", e);
-        }
+        this.ownsConnector = true;
     }
 
     public NMStatusServiceImpl(NMDbusConnector nmDbusConnector) {
+        this.ownsConnector = false;
         this.nmDbusConnector = Objects.requireNonNull(nmDbusConnector);
     }
 
-    public void activate() {
+    public synchronized void activate() {
+        if (this.ownsConnector && this.nmDbusConnector == null) {
+            try {
+                this.nmDbusConnector = NMDbusConnector.acquire();
+            } catch (DBusExecutionException | DBusException e) {
+                logger.error("Cannot initialize NMDbusConnector", e);
+            }
+        }
         logger.info("Activate NMStatusService...");
         logger.info("Activate NMStatusService... Done.");
     }
@@ -64,9 +69,22 @@ public class NMStatusServiceImpl implements NetworkStatusService, WifiScanReques
         logger.info("Update NMStatusService... Done.");
     }
 
-    public void deactivate() {
+    public synchronized void deactivate() {
+        if (this.ownsConnector && this.nmDbusConnector != null) {
+            this.nmDbusConnector = null;
+            NMDbusConnector.release();
+        }
         logger.info("Deactivate NMStatusService...");
         logger.info("Deactivate NMStatusService... Done.");
+    }
+
+    private NMDbusConnector getConnector() throws KuraException {
+        NMDbusConnector connector = this.nmDbusConnector;
+        if (connector == null) {
+            throw new KuraException(org.eclipse.kura.KuraErrorCode.SERVICE_UNAVAILABLE,
+                    "NetworkManager DBus connector not available");
+        }
+        return connector;
     }
 
     @Override
@@ -78,10 +96,7 @@ public class NMStatusServiceImpl implements NetworkStatusService, WifiScanReques
     @Override
     public boolean refresh(String interfaceName) throws KuraException {
         try {
-            NMDbusConnector connector = this.nmDbusConnector;
-            if (connector == null) {
-                connector = NMDbusConnector.getInstance();
-            }
+            NMDbusConnector connector = getConnector();
             return connector.refreshWifiScan(interfaceName);
         } catch (DBusException | DBusExecutionException e) {
             throw new KuraIOException(e, "Could not refresh Wi-Fi scan for " + interfaceName);
@@ -92,7 +107,7 @@ public class NMStatusServiceImpl implements NetworkStatusService, WifiScanReques
     public List<String> getInterfaceIds() throws KuraException {
         List<String> interfaces = new ArrayList<>();
         try {
-            interfaces = this.nmDbusConnector.getInterfaceIds();
+            interfaces = getConnector().getInterfaceIds();
         } catch (DBusException e) {
             throw new KuraIOException(e, "Could not retrieve interfaces from NM.");
         }
@@ -106,7 +121,7 @@ public class NMStatusServiceImpl implements NetworkStatusService, WifiScanReques
 
         Optional<NetworkInterfaceStatus> networkInterfaceStatus = Optional.empty();
         try {
-            NetworkInterfaceStatus status = this.nmDbusConnector.getInterfaceStatus(interfaceId, recompute,
+            NetworkInterfaceStatus status = getConnector().getInterfaceStatus(interfaceId, recompute,
                     this.commandExecutorService);
             if (Objects.nonNull(status)) {
                 networkInterfaceStatus = Optional.of(status);

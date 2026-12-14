@@ -29,19 +29,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
 
 @Timeout(10)
 public class ModemTaskManagerTest {
     private ScheduledTasks scheduledTasks;
-    private MockedStatic<NMDbusConnector> connectorFactory;
 
     @BeforeEach
     void schedulerSetup() {
         this.scheduledTasks = new ScheduledTasks();
-        this.connectorFactory = Mockito.mockStatic(NMDbusConnector.class);
-        this.connectorFactory.when(NMDbusConnector::getInstance).thenReturn(mock(NMDbusConnector.class));
     }
 
     @AfterEach
@@ -51,7 +46,6 @@ public class ModemTaskManagerTest {
                 this.modemTaskManager.modemTaskHandlerDisable();
             }
         } finally {
-            this.connectorFactory.close();
             this.scheduledTasks.close();
         }
     }
@@ -147,7 +141,7 @@ public class ModemTaskManagerTest {
     }
 
     private void givenModemTaskManager() {
-        this.modemTaskManager = new ModemTaskManager(this.dbusConnection);
+        this.modemTaskManager = new ModemTaskManager(mock(NMDbusConnector.class), this.dbusConnection);
     }
 
     /**

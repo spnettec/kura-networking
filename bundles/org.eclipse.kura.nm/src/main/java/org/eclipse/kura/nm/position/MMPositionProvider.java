@@ -36,7 +36,9 @@ import org.freedesktop.dbus.exceptions.DBusException;
 import org.freedesktop.dbus.types.UInt32;
 import org.freedesktop.dbus.types.Variant;
 import org.freedesktop.modemmanager1.modem.Location;
+import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
+import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
 import org.osgi.service.condition.Condition;
 import org.osgi.util.position.Position;
@@ -57,7 +59,8 @@ public class MMPositionProvider implements PositionProvider {
     private static final UInt32 RAW_LOCATION_SOURCE = new UInt32(
             MMModemLocationSource.MM_MODEM_LOCATION_SOURCE_GPS_RAW.getValue());
 
-    private final NMDbusConnector nmDbusConnector;
+    private volatile NMDbusConnector nmDbusConnector;
+    private final boolean ownsConnector;
 
     LockStatusListener gpsDeviceListener;
 
@@ -66,17 +69,36 @@ public class MMPositionProvider implements PositionProvider {
 
     private final MMLocationParser mmLocationParser = new MMLocationParser();
 
-    public MMPositionProvider() throws DBusException {
-        this.nmDbusConnector = NMDbusConnector.getInstance();
+    public MMPositionProvider() {
+        this.ownsConnector = true;
     }
 
     public MMPositionProvider(NMDbusConnector connector) {
         this.nmDbusConnector = connector;
+        this.ownsConnector = false;
+    }
+
+    @Activate
+    public synchronized void activate() throws DBusException {
+        if (this.ownsConnector && this.nmDbusConnector == null) {
+            this.nmDbusConnector = NMDbusConnector.acquire();
+        }
+    }
+
+    @Deactivate
+    public synchronized void deactivate() {
+        stop();
+        if (this.ownsConnector && this.nmDbusConnector != null) {
+            this.nmDbusConnector = null;
+            NMDbusConnector.release();
+        }
     }
 
     @Override
-    public void start() {
-
+    public synchronized void start() {
+        if (this.positionRefreshTask != null || this.nmDbusConnector == null) {
+            return;
+        }
         if (this.refreshRate <= 0) {
             logger.warn("Refresh rate not valid, only positive value are accepted");
             return;
@@ -88,15 +110,20 @@ public class MMPositionProvider implements PositionProvider {
     }
 
     @Override
-    public void stop() {
-        this.positionRefreshTask.shutdownNow();
+    public synchronized void stop() {
+        ScheduledExecutorService task = this.positionRefreshTask;
+        if (task == null) {
+            return;
+        }
+        this.positionRefreshTask = null;
+        task.shutdownNow();
         try {
-            this.positionRefreshTask.awaitTermination(30, TimeUnit.SECONDS);
+            if (!task.awaitTermination(30, TimeUnit.SECONDS)) {
+                logger.warn("The position refresh task did not stop within 30 seconds");
+            }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            this.positionRefreshTask = null;
         }
-
     }
 
     @Override

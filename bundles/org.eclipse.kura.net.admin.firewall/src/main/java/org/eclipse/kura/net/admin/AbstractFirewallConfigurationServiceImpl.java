@@ -79,8 +79,14 @@ public abstract class AbstractFirewallConfigurationServiceImpl<U extends IPAddre
         logger.info("Deactivating FirewallConfigurationService... Done.");
     }
 
+    protected abstract List<String> getFirewallPropertyNames();
+
     public synchronized void updated(Map<String, Object> properties) {
         FirewallOwnership.requireLegacyWriter();
+        if (properties == null || getFirewallPropertyNames().stream().noneMatch(properties::containsKey)) {
+            logger.warn("No firewall properties for {}. Keeping the current rules.", getClass().getSimpleName());
+            return;
+        }
         if (logger.isDebugEnabled()) {
             logger.debug("updated()");
             for (Entry<String, Object> entry : properties.entrySet()) {

@@ -13,7 +13,6 @@
 package org.eclipse.kura.nm;
 
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -38,21 +37,15 @@ public class ModemTaskScheduler {
     private final int resetDelayMinutes;
     private final String deviceId;
 
-    private Optional<NMDbusConnector> nmDbusConnector = Optional.empty();
+    private final NMDbusConnector nmDbusConnector;
     private ScheduledFuture<?> connectionHandler;
     private ScheduledFuture<?> resetHandler;
     private AtomicBoolean isConnectionScheduled = new AtomicBoolean(false);
     private AtomicBoolean isResetScheduled = new AtomicBoolean(false);
     private int delay = 0;
 
-    public ModemTaskScheduler(String deviceId, Device device, NetworkProperties properties) {
-
-        try {
-            this.nmDbusConnector = Optional.of(NMDbusConnector.getInstance());
-        } catch (DBusExecutionException | DBusException e) {
-            logger.error("Cannot initialize NMDbusConnector due to: ", e);
-        }
-
+    public ModemTaskScheduler(NMDbusConnector connector, String deviceId, Device device, NetworkProperties properties) {
+        this.nmDbusConnector = Objects.requireNonNull(connector);
         this.device = Objects.requireNonNull(device);
         this.resetDelayMinutes = properties.get(Integer.class, "net.interface.%s.config.resetTimeout", deviceId);
         this.autoconnect = properties.get(Boolean.class, "net.interface.%s.config.persist", deviceId);
@@ -81,11 +74,7 @@ public class ModemTaskScheduler {
         try {
             logger.debug("Connection attempt {} for modem {} with path {} ...", attemptNumber, this.deviceId,
                     this.device.getObjectPath());
-            if (this.nmDbusConnector.isPresent()) {
-                this.nmDbusConnector.get().apply(deviceId);
-            } else {
-                logger.warn("Could not attempt reconnection since the NMDbusConnector is not available.");
-            }
+            this.nmDbusConnector.apply(deviceId);
             if (isModemConnectedAndConnectionActivated()) {
                 logger.info("Connection for modem {} successful", this.deviceId);
                 if (this.connectionHandler != null) {
@@ -130,13 +119,9 @@ public class ModemTaskScheduler {
                     this.connectionHandler.cancel(true);
                 }
                 this.isConnectionScheduled.set(false);
-                if (this.nmDbusConnector.isPresent()) {
-                    this.nmDbusConnector.get().resetModem(this.device, this.deviceId);
-                    logger.info("Modem reset successful for modem {} with path {}", this.deviceId,
-                            this.device.getObjectPath());
-                } else {
-                    logger.warn("Cannot reset modem because the NMDbusConnector is not available.");
-                }
+                this.nmDbusConnector.resetModem(this.device, this.deviceId);
+                logger.info("Modem reset successful for modem {} with path {}", this.deviceId,
+                        this.device.getObjectPath());
             }
         } catch (DBusException | DBusExecutionException e) {
             logger.warn("Could not reset modem {} with path {} because: ", this.deviceId, this.device.getObjectPath(),
@@ -177,18 +162,12 @@ public class ModemTaskScheduler {
         boolean isConnected = false;
         boolean isActivated = false;
         try {
-            if (this.nmDbusConnector.isPresent()) {
-                isConnected = this.nmDbusConnector.get().isModemConnected(this.device);
-                isActivated = this.nmDbusConnector.get().isConnectionActivated(this.device);
-            }
+            isConnected = this.nmDbusConnector.isModemConnected(this.device);
+            isActivated = this.nmDbusConnector.isConnectionActivated(this.device);
         } catch (DBusException e) {
             logger.warn("Could not get modem connection status for modem {} with path {} because: ", this.deviceId,
                     this.device.getObjectPath(), e);
         }
         return isConnected && isActivated;
-    }
-
-    protected void setNMDBusConnector(NMDbusConnector nmDbusConnector) {
-        this.nmDbusConnector = Optional.of(nmDbusConnector);
     }
 }

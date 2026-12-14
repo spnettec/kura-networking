@@ -112,6 +112,7 @@ public class NMDbusConnector {
     private static final long MAX_SCAN_TIME_SECONDS = 30L;
 
     private static NMDbusConnector instance;
+    private static int references;
     private final DBusConnection dbusConnection;
     private final NetworkManagerDbusWrapper networkManager;
     private final ModemManagerDbusWrapper modemManager;
@@ -135,24 +136,58 @@ public class NMDbusConnector {
         this.modemManager = new ModemManagerDbusWrapper(this.dbusConnection);
         this.modemControl = modemControl;
         this.wirelessScan = new NetworkManagerWirelessScan(this.dbusConnection);
-        this.modemTaskManager = new ModemTaskManager(this.dbusConnection);
+        this.modemTaskManager = new ModemTaskManager(this, this.dbusConnection);
     }
 
-    public static synchronized NMDbusConnector getInstance() throws DBusException {
-        if (instance != null) {
-            return instance;
+    public static synchronized NMDbusConnector acquire() throws DBusException {
+        if (instance == null) {
+            return acquire(DBusConnectionBuilder.forSystemBus().receivingThreadConfig().withSignalThreadCount(4)
+                    .withMethodCallThreadCount(4).withMethodReturnThreadCount(4).connectionConfig().withShared(false)
+                    .build());
         }
-        return getInstance(DBusConnectionBuilder.forSystemBus().receivingThreadConfig().withSignalThreadCount(4)
-                .withMethodCallThreadCount(4).withMethodReturnThreadCount(4).connectionConfig().withShared(false)
-                .build());
-    }
-
-    public static synchronized NMDbusConnector getInstance(DBusConnection dbusConnection) throws DBusException {
-        if (Objects.isNull(instance)) {
-            instance = new NMDbusConnector(dbusConnection, new ModemResetClient());
-        }
-
+        references++;
         return instance;
+    }
+
+    public static synchronized NMDbusConnector acquire(DBusConnection connection) throws DBusException {
+        if (instance == null) {
+            try {
+                instance = new NMDbusConnector(connection, new ModemResetClient());
+            } catch (DBusException | RuntimeException failure) {
+                connection.disconnect();
+                throw failure;
+            }
+        }
+        references++;
+        return instance;
+    }
+
+    public static synchronized void release() {
+        if (instance == null || --references > 0) {
+            return;
+        }
+        try {
+            instance.close();
+        } finally {
+            instance = null;
+            references = 0;
+        }
+    }
+
+    private void close() {
+        this.executorService.shutdownNow();
+        synchronized (this) {
+            try {
+                try {
+                    configurationEnforcementDisable();
+                } catch (DBusException | DBusExecutionException failure) {
+                    logger.warn("Cannot remove NetworkManager signal handlers", failure);
+                }
+                this.modemTaskManager.modemTaskHandlerDisable();
+            } finally {
+                this.dbusConnection.disconnect();
+            }
+        }
     }
 
     public DBusConnection getDbusConnection() {

@@ -16,6 +16,7 @@ import static org.eclipse.kura.configuration.ConfigurationService.KURA_SERVICE_P
 import static org.osgi.framework.Constants.SERVICE_PID;
 
 import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Map;
 
 import org.eclipse.kura.KuraException;
@@ -48,6 +49,14 @@ public class FirewallConfigurationServiceIPv6Impl extends
         implements FirewallConfigurationServiceIPv6, SelfConfiguringComponent {
 
     private static final Logger logger = LoggerFactory.getLogger(FirewallConfigurationServiceIPv6Impl.class);
+
+    @Override
+    protected List<String> getFirewallPropertyNames() {
+        return List.of(
+                FirewallConfigurationIPv6.OPEN_PORTS_IPV6_PROP_NAME,
+                FirewallConfigurationIPv6.PORT_FORWARDING_IPV6_PROP_NAME,
+                FirewallConfigurationIPv6.NAT_IPV6_PROP_NAME);
+    }
 
     @Override
     protected FirewallConfigurationIPv6 buildFirewallConfigurationFromProperties(Map<String, Object> properties) {

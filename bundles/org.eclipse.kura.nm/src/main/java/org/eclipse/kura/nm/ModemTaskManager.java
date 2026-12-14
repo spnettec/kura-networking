@@ -26,10 +26,12 @@ public class ModemTaskManager {
 
     private static final Logger logger = LoggerFactory.getLogger(ModemTaskManager.class);
 
+    private final NMDbusConnector connector;
     private final DBusConnection dbusConnection;
     private final Map<String, NMModemSignalHandler> modemTaskHandlers = new HashMap<>();
 
-    public ModemTaskManager(DBusConnection dbusConnection) {
+    public ModemTaskManager(NMDbusConnector connector, DBusConnection dbusConnection) {
+        this.connector = connector;
         this.dbusConnection = dbusConnection;
     }
 
@@ -44,7 +46,7 @@ public class ModemTaskManager {
         if (autoconnect || resetDelayMinutes > 0) {
 
             logger.info("Modem {} activated. Starting monitoring task...", deviceId);
-            ModemTaskScheduler connectionScheduler = new ModemTaskScheduler(deviceId, device, properties);
+            ModemTaskScheduler connectionScheduler = new ModemTaskScheduler(this.connector, deviceId, device, properties);
             if (autoconnect) {
                 connectionScheduler.scheduleConnection();
             }
@@ -93,7 +95,7 @@ public class ModemTaskManager {
     }
 
     protected void modemTaskHandlerDisable() {
-        for (String deviceId : this.modemTaskHandlers.keySet()) {
+        for (String deviceId : new java.util.ArrayList<>(this.modemTaskHandlers.keySet())) {
             modemTaskHandlerDisable(deviceId);
         }
         this.modemTaskHandlers.clear();

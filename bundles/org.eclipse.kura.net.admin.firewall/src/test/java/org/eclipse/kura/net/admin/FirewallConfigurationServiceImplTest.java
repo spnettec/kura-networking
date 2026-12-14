@@ -41,6 +41,8 @@ import org.eclipse.kura.configuration.ComponentConfiguration;
 import org.eclipse.kura.net.firewall.FirewallConfiguration;
 import org.eclipse.kura.linux.net.iptables.AbstractLinuxFirewall;
 import org.eclipse.kura.linux.net.iptables.LinuxFirewall;
+import org.eclipse.kura.linux.net.iptables.LinuxFirewallIPv6;
+import org.eclipse.kura.net.admin.ipv6.FirewallConfigurationServiceIPv6Impl;
 import org.eclipse.kura.linux.net.iptables.LocalRule;
 import org.eclipse.kura.linux.net.iptables.NATRule;
 import org.eclipse.kura.linux.net.iptables.PortForwardRule;
@@ -65,26 +67,37 @@ import org.osgi.service.event.EventAdmin;
 public class FirewallConfigurationServiceImplTest {
 
     @Test
-    public void testActivateEmptyProps() throws KuraException {
-        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class, () -> {
-        LinuxFirewall lfMock = mock(LinuxFirewall.class);
-        EventAdmin eaMock = mock(EventAdmin.class);
-        FirewallConfigurationServiceImpl svc = new FirewallConfigurationServiceImpl() {
-
+    public void testActivateEmptyProps() {
+        LinuxFirewall configured = mock(LinuxFirewall.class);
+        EventAdmin events = mock(EventAdmin.class);
+        FirewallConfigurationServiceImpl service = new FirewallConfigurationServiceImpl() {
             @Override
             protected LinuxFirewall getLinuxFirewall() {
-                return lfMock;
+                return configured;
             }
         };
-        svc.setEventAdmin(eaMock);
+        service.setEventAdmin(events);
+        service.activate(mock(ComponentContext.class), null);
+        service.updated(Map.of());
+        service.updated(Map.of("kura.service.pid", "firewall"));
+        service.updated(Map.of("firewall.ipv6.open.ports", ""));
+        org.mockito.Mockito.verifyNoInteractions(configured, events);
+    }
 
-        ComponentContext componentContext = mock(ComponentContext.class);
-        BundleContext bundleContext = mock(BundleContext.class);
-        when(componentContext.getBundleContext()).thenReturn(bundleContext);
-
-        Map<String, Object> properties = null;
-        svc.activate(componentContext, properties);
-            });
+    @Test
+    void ipv6KeepsRulesWhenOnlyIpv4OrComponentPropertiesAreProvided() {
+        LinuxFirewallIPv6 configured = mock(LinuxFirewallIPv6.class);
+        EventAdmin events = mock(EventAdmin.class);
+        FirewallConfigurationServiceIPv6Impl service = new FirewallConfigurationServiceIPv6Impl() {
+            @Override
+            protected LinuxFirewallIPv6 getLinuxFirewall() {
+                return configured;
+            }
+        };
+        service.setEventAdmin(events);
+        service.activate(mock(ComponentContext.class), Map.of("component.id", 1L));
+        service.updated(Map.of("firewall.open.ports", ""));
+        org.mockito.Mockito.verifyNoInteractions(configured, events);
     }
 
     @Test

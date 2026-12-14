@@ -98,7 +98,8 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
     private LinuxNetworkUtil linuxNetworkUtil;
     private NetworkProperties networkProperties;
 
-    private NMDbusConnector nmDbusConnector;
+    private volatile NMDbusConnector nmDbusConnector;
+    private final boolean ownsConnector;
     private ScheduledExecutorService modemNatMonitor;
     private NatTopology modemNatTopology;
     private NatInterfaces appliedNatInterfaces;
@@ -171,14 +172,11 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
     }
 
     public NMConfigurationServiceImpl() {
-        try {
-            this.nmDbusConnector = NMDbusConnector.getInstance();
-        } catch (DBusExecutionException | DBusException e) {
-            logger.error("Cannot initialize NMDbusConnector due to: ", e);
-        }
+        this.ownsConnector = true;
     }
 
     public NMConfigurationServiceImpl(NMDbusConnector nmDbusConnector) {
+        this.ownsConnector = false;
         this.nmDbusConnector = Objects.requireNonNull(nmDbusConnector);
     }
 
@@ -187,9 +185,32 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
     // Activation APIs
     //
     // ----------------------------------------------------------------
-    public void activate(ComponentContext componentContext, Map<String, Object> properties) {
+    public synchronized void activate(ComponentContext componentContext, Map<String, Object> properties) {
         logger.info("Activate NetworkConfigurationService...");
 
+        if (this.ownsConnector && this.nmDbusConnector == null) {
+            try {
+                this.nmDbusConnector = NMDbusConnector.acquire();
+            } catch (DBusExecutionException | DBusException e) {
+                logger.error("Cannot initialize NMDbusConnector", e);
+            }
+        }
+        try {
+            activateNetwork(properties);
+        } catch (RuntimeException failure) {
+            releaseConnector();
+            throw failure;
+        }
+    }
+
+    private void releaseConnector() {
+        if (this.ownsConnector && this.nmDbusConnector != null) {
+            this.nmDbusConnector = null;
+            NMDbusConnector.release();
+        }
+    }
+
+    private void activateNetwork(Map<String, Object> properties) {
         this.linuxNetworkUtil = new LinuxNetworkUtil(this.commandExecutorService);
         this.dhcpServerMonitor = new DhcpServerMonitor(this.commandExecutorService);
         this.dnsServerMonitor = new DnsServerMonitor(this.commandExecutorService, this.dnsServer::get,
@@ -222,13 +243,19 @@ public class NMConfigurationServiceImpl implements SelfConfiguringComponent, org
 
     public synchronized void deactivate(ComponentContext componentContext) {
         logger.info("Deactivate NetworkConfigurationService...");
-        stopModemNatMonitor();
-        this.dhcpServerMonitor.stop();
-        this.dhcpServerMonitor.clear();
-
-        this.dnsServerMonitor.stop();
-        this.dnsServerMonitor.clear();
-
+        try {
+            stopModemNatMonitor();
+            if (this.dhcpServerMonitor != null) {
+                this.dhcpServerMonitor.stop();
+                this.dhcpServerMonitor.clear();
+            }
+            if (this.dnsServerMonitor != null) {
+                this.dnsServerMonitor.stop();
+                this.dnsServerMonitor.clear();
+            }
+        } finally {
+            releaseConnector();
+        }
         logger.info("Deactivate NetworkConfigurationService... Done.");
     }
 

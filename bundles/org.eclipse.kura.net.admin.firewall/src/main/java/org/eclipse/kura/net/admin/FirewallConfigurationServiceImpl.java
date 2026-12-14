@@ -17,6 +17,7 @@ import static org.osgi.framework.Constants.SERVICE_PID;
 
 import java.net.UnknownHostException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.eclipse.kura.KuraErrorCode;
@@ -54,6 +55,14 @@ public class FirewallConfigurationServiceImpl extends
     // this bundle: it is a firewall-sibling policy decision, not API surface.
     // IPv6 deliberately keeps the empty default (no policy to expose v6).
     private static final String DFLT_IPV4_OPEN_PORTS_VALUE = "22,tcp,,,,,,#;443,tcp,,,,,,#;";
+
+    @Override
+    protected List<String> getFirewallPropertyNames() {
+        return List.of(
+                FirewallConfiguration.OPEN_PORTS_PROP_NAME,
+                FirewallConfiguration.PORT_FORWARDING_PROP_NAME,
+                FirewallConfiguration.NAT_PROP_NAME);
+    }
 
     @Override
     protected FirewallConfiguration buildFirewallConfigurationFromProperties(Map<String, Object> properties) {
