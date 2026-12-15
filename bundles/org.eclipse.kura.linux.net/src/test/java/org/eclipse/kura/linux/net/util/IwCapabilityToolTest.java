@@ -124,6 +124,14 @@ public class IwCapabilityToolTest {
     }
 
     @Test
+    void parsesDecimalFrequenciesReportedByRecentIw() throws KuraException {
+        var stub = new CommandExecutorServiceStub(successStatus);
+        String bands = getWifi2GInfo() + getWifi5GInfo();
+        stub.writeOutput(getPhyInfo() + bands.replaceAll("([0-9]+) MHz", "$1.0 MHz"));
+        assertEquals(WIFI_2G_CHANNELS + WIFI_5G_CHANNELS, IwCapabilityTool.probeChannels("wlan0", stub).size());
+    }
+
+    @Test
     public void probeChannels_2G() throws KuraException {
         String commandOutput = getPhyInfo() + getWifi2GInfo();
         CommandExecutorServiceStub executorServiceStub = new CommandExecutorServiceStub(successStatus);
