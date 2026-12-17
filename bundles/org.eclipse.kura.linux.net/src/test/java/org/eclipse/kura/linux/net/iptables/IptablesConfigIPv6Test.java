@@ -116,6 +116,24 @@ public class IptablesConfigIPv6Test extends FirewallTestUtils {
     private static final String SOURCE_RESTRICTION_REGEX = ".*-s\\s+[^\\s]+.*";
 
     @Test
+    void restoreKeepsOpenPortsAndIgnoresIcmpControlRules(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        var source = dir.resolve("ip6tables");
+        Files.write(source, java.util.List.of("*filter",
+                "-A input-kura -p tcp -s ::/0 -i eth0 --dport 22 -j ACCEPT",
+                "-A input-kura -s fe80::/10 -p ipv6-icmp -m ipv6-icmp --icmpv6-type 143 -j ACCEPT",
+                "-A input-kura -p ipv6-icmp -m ipv6-icmp --icmpv6-type 143 -j ACCEPT", "COMMIT"));
+        IptablesConfigIPv6 config = new IptablesConfigIPv6() {
+            @Override
+            public String getFirewallConfigFileName() {
+                return source.toString();
+            }
+        };
+        config.restore();
+        assertEquals(java.util.List.of("tcp"), config.getLocalRules().stream().map(LocalRule::getProtocol).toList());
+    }
+
+    @Test
     public void shouldSaveIPv6IcmpRulesWhenIcmpAllowed() {
         givenIptablesConfigWithIcmpAllowed(true);
 

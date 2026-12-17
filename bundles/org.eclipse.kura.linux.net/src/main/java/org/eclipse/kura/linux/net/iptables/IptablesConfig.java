@@ -38,6 +38,7 @@ import org.eclipse.kura.core.net.firewall.FloodingProtectionRules;
 import org.eclipse.kura.executor.Command;
 import org.eclipse.kura.executor.CommandExecutorService;
 import org.eclipse.kura.executor.CommandStatus;
+import org.eclipse.kura.net.NetProtocol;
 import org.eclipse.kura.net.firewall.RuleType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -1008,6 +1009,10 @@ public class IptablesConfig extends IptablesConfigConstants {
     private void readLocalRule(String line) {
         try {
             LocalRule localRule = new LocalRule(line);
+            if (Arrays.stream(NetProtocol.values()).noneMatch(protocol -> protocol.name().equals(localRule.getProtocol()))) {
+                logger.debug("Ignoring input rule without an open port: {}", line);
+                return;
+            }
             logger.debug("parseFirewallConfigurationFile() :: Adding local rule: {}", localRule);
             this.localRules.add(localRule);
         } catch (KuraException e) {
