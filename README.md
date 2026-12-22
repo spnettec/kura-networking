@@ -20,7 +20,8 @@ Bundle list（以 `bundles/pom.xml` 为准，2026-11-29 核对）：
 
 - **方向（2026-11-05 用户核定）**：保留 NetworkManager 作为系统网络后端；Kura 不装 agent 也完整可用，独立 Rust agent 只在其上增加远程与故障管理。不再默认迁移 Netplan 或删除 NM；已实现的 Netplan 代码、持久状态与证据保留，不自动切换现网。合同见 `../kura-management-console/docs/management-network-nm-decision-20261105.md`。
 - **三个发行入口**（`pom.xml`）：
-  - `distrib/` → `kura-networking` deb：NM + linux.net + 防火墙 + threat manager + 网络 REST。依赖 `kura-core (>= 6.0.0~, << 7.0.0~)` 及 Core 提供的 `kura-core-firewall-initialize-v1`（Pre-Depends）、`-forwarding-v1`、`-boot-step-v1`、`-boot-forwarding-v1`、`kura-core-networking-unit-v2` 能力包，以及 network-manager、bind9/dnsmasq、DHCP 客户端、iptables、modemmanager 等系统包。
+  - `distrib/` → `kura-networking` deb：NM + linux.net + 防火墙 + threat manager + 网络 REST。依赖 `kura-core (>= 6.0.0~, << 7.0.0~)` 及 Core 提供的 `kura-core-firewall-initialize-v1`（Pre-Depends）、`-forwarding-v1`、`-boot-step-v1`、`-boot-forwarding-v1`、`kura-core-networking-unit-v2` 能力包，以及 network-manager、bind9、dnsmasq-base、DHCP 客户端、iptables、modemmanager 等系统包。
+  - DNS 由 BIND 提供。Core 的 `kura-dhcp.service` 使用 `dnsmasq-base` 中的程序和单独的 `port=0` 配置。旧环境应同时升级已安装的 Core 和 Networking，核实全局 `dnsmasq.service` 的用途及依赖后再处理。保留管理员配置的服务，详见 Core 仓库的 `kura/distrib/docs/dns-dhcp-upgrade.md`。
   - `distrib-firewall/` → `kura-firewall-only` deb，与 `kura-networking` 互斥（见下节）。
   - `distrib-netplan/`（仅 `netplan-package` profile）→ `kura-networking-netplan` deb：2026-11-01 的显式原型入口，自 2026-11-05 起不是默认方向，见其 `README.md`。
 - **旧 NM 策略迁移**：历史包曾把 `/etc/NetworkManager/conf.d/99-kura-nm.conf` 作为普通载荷，升级时的保留/分流流程见 `distrib/README-legacy-nm-policy.md`。
