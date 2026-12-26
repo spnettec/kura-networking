@@ -266,12 +266,14 @@ class LocalAgentServiceTest {
         List<String> offered = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         this.bridge.activate();
         Future<?> remote = this.threads.submit(() -> {
-            try (SocketChannel channel = this.server.accept()) {
-                JsonObject registration = FrameCodec.read(channel);
-                offered.add(registration.getAsJsonObject("params").getAsJsonArray("methods").toString());
-                JsonObject refused = registration.deepCopy(); refused.addProperty("kind", "response"); refused.remove("params");
-                refused.addProperty("error", "UNSUPPORTED");
-                FrameCodec.write(channel, refused);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try (SocketChannel channel = this.server.accept()) {
+                    JsonObject registration = FrameCodec.read(channel);
+                    offered.add(registration.getAsJsonObject("params").getAsJsonArray("methods").toString());
+                    JsonObject refused = registration.deepCopy(); refused.addProperty("kind", "response"); refused.remove("params");
+                    refused.addProperty("error", "UNSUPPORTED");
+                    FrameCodec.write(channel, refused);
+                }
             }
             try (SocketChannel channel = this.server.accept()) {
                 JsonObject registration = FrameCodec.read(channel);
@@ -283,10 +285,13 @@ class LocalAgentServiceTest {
             return null;
         });
         remote.get(8, TimeUnit.SECONDS);
-        assertEquals(2, offered.size());
+        assertEquals(3, offered.size());
+        assertTrue(offered.get(0).contains("kura.workspace.topology"));
+        assertFalse(offered.get(1).contains("kura.workspace.topology"));
+        assertTrue(offered.get(1).contains("kura.inventory.bundles"));
         assertTrue(offered.get(0).contains("\"kura.inventory.bundles\"") && offered.get(0).contains("\"kura.configuration.list\""));
-        assertFalse(offered.get(1).contains("\"kura.inventory.bundles\""));
-        assertTrue(offered.get(1).contains("\"kura.configuration.list\"") && offered.get(1).contains("\"kura.snapshot.list\""));
+        assertFalse(offered.get(2).contains("\"kura.inventory.bundles\""));
+        assertTrue(offered.get(2).contains("\"kura.configuration.list\"") && offered.get(2).contains("\"kura.snapshot.list\""));
     }
 
     @Test

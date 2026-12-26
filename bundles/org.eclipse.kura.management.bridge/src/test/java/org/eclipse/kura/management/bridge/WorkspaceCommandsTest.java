@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: EPL-2.0
+package org.eclipse.kura.management.bridge;
+
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import com.google.gson.JsonObject;
+import static org.junit.jupiter.api.Assertions.*;
+
+class WorkspaceCommandsTest {
+    @Test void exactPolicySupportsLargeScenesAndRejectsAmbiguity() throws Exception {
+        var lines = java.util.stream.IntStream.range(0, 1251).mapToObj(i -> "asset-" + i)
+                .collect(java.util.stream.Collectors.joining("\n"));
+        assertEquals(1251, WorkspaceCommands.parse(lines.getBytes()).size());
+        assertTrue(WorkspaceCommands.parse(null).isEmpty());
+        for (var invalid : new String[]{"asset-*", "x\nx", "x\n y", "x\n\ny"}) {
+            assertThrows(IllegalArgumentException.class, () -> WorkspaceCommands.parse(invalid.getBytes()));
+        }
+    }
+
+    @Test void graphPermissionIsSeparateAndCannotBeUsedForRawGraphReplacement() {
+        var params = new JsonObject();
+        var policy = Set.of(WorkspaceCommands.GRAPH);
+        params.addProperty("pid", WorkspaceCommands.GRAPH);
+        assertTrue(WorkspaceCommands.allowed("kura.workspace.delta", params, policy));
+        assertFalse(WorkspaceCommands.allowed("kura.workspace.properties", params, policy));
+    }
+
+    @Test void componentAuthorizationIsExactAndDoesNotAuthorizeTheCanvas() {
+        var params = new JsonObject();
+        var policy = Set.of("sim1");
+        params.addProperty("pid", "sim1");
+        assertTrue(WorkspaceCommands.allowed("kura.workspace.properties", params, policy));
+        assertFalse(WorkspaceCommands.allowed("kura.workspace.delta", params, policy));
+        assertFalse(WorkspaceCommands.allowed("kura.workspace.detail", params, Set.of()));
+        params.addProperty("pid", "sim11");
+        assertFalse(WorkspaceCommands.allowed("kura.workspace.properties", params, policy));
+    }
+}
