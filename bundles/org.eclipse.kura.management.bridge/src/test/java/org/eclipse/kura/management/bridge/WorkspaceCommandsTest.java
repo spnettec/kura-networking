@@ -46,4 +46,11 @@ class WorkspaceCommandsTest {
         assertFalse(WorkspaceCommands.pointsAllowed(params,Set.of("test.driver"),both));
         assertFalse(WorkspaceCommands.pointsAllowed(params,both,Set.of()));
     }
+
+    @Test void exchangeCannotExpandEitherPermissionList() {
+        var files = Set.of("asset", "component", "other");
+        assertEquals(Set.of("asset", "component"), WorkspaceCommands.fileAccess(
+                Set.of("asset","driver"), Set.of("component"), files));
+        assertTrue(WorkspaceCommands.fileAccess(files, files, Set.of()).isEmpty());
+    }
 }

@@ -14,6 +14,9 @@ import org.osgi.framework.FrameworkUtil;
 final class WorkspaceCommands {
     static final List<String> METHODS = List.of("kura.workspace.directory", "kura.workspace.detail",
             "kura.workspace.topology", "kura.workspace.properties", "kura.workspace.delta");
+    static final List<String> EXCHANGE = List.of("kura.workspace.exchange", "kura.workspace.apply");
+    private static final Path FILES = Path.of("/etc/kura/management-exchange.pids");
+    private static final Path COMPONENTS = Path.of("/etc/kura/management-configuration-update.pids");
     static final List<String> IO = List.of("kura.workspace.sample", "kura.workspace.activity", "kura.workspace.write");
     private static final Path POINTS = Path.of("/etc/kura/management-point-write.pids");
     static final String GRAPH = "org.eclipse.kura.wire.graph.WireGraphService";
@@ -55,6 +58,12 @@ final class WorkspaceCommands {
         }
     }
 
+    static Set<String> fileAccess(Set<String> workspace, Set<String> ordinary, Set<String> files) {
+        var granted = new java.util.TreeSet<>(files);
+        granted.removeIf(pid -> !workspace.contains(pid) && !ordinary.contains(pid));
+        return granted;
+    }
+
     static boolean pointsAllowed(JsonObject params, Set<String> workspace, Set<String> points) {
         if (!allowed("kura.workspace.detail", params, workspace) || !params.has("driver")
                 || !params.get("driver").isJsonPrimitive() || !params.get("driver").getAsJsonPrimitive().isString()) return false;
@@ -67,10 +76,10 @@ final class WorkspaceCommands {
     static JsonObject handle(JsonObject frame) {
         String method = frame.get("method").getAsString();
         boolean point = method.equals("kura.workspace.write");
-        boolean write = point || method.equals("kura.workspace.properties") || method.equals("kura.workspace.delta");
+        boolean write = method.equals("kura.workspace.apply") || point || method.equals("kura.workspace.properties") || method.equals("kura.workspace.delta");
         boolean sent = false;
         try {
-            if ((!METHODS.contains(method) && !IO.contains(method)) || !frame.has("params") || !frame.get("params").isJsonObject()) {
+            if ((!METHODS.contains(method) && !IO.contains(method) && !EXCHANGE.contains(method)) || !frame.has("params") || !frame.get("params").isJsonObject()) {
                 return ManagementBridge.error(frame, "INVALID_ARGUMENT");
             }
             JsonObject params = frame.getAsJsonObject("params");
@@ -79,6 +88,14 @@ final class WorkspaceCommands {
             boolean writable = point ? pointsAllowed(params, pids, policy(POINTS)) : allowed(method, params, pids);
             if (method.equals("kura.workspace.sample") && !allowed("kura.workspace.detail", params, pids))
                 return ManagementBridge.error(frame, "FORBIDDEN");
+            if (EXCHANGE.contains(method)) {
+                var access = fileAccess(pids, policy(COMPONENTS), policy(FILES));
+                if (access.isEmpty()) return ManagementBridge.error(frame, "FORBIDDEN");
+                var ids = new com.google.gson.JsonArray();
+                access.forEach(ids::add);
+                params.add("allowed", ids);
+                writable = true;
+            }
             if (write && !writable) return ManagementBridge.error(frame, "FORBIDDEN");
             var context = FrameworkUtil.getBundle(ManagementBridge.class).getBundleContext();
             var refs = context.getServiceReferences(BiFunction.class, "(kura.management.workspace=v1)");
