@@ -61,6 +61,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
     private final DeploymentCommands deployments = new DeploymentCommands();
     /** An Agent whose allowlist predates the catalog/deployment methods refuses the whole registration; it then gets the base methods. */
     private volatile boolean catalogOffered = true;
+    private volatile boolean ioOffered = true;
     private volatile boolean workspaceOffered = true;
     private final Semaphore outgoing = new Semaphore(4);
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
@@ -300,6 +301,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
         while (this.running) {
             Session active = null;
             final boolean offeredCatalog = this.catalogOffered;
+            final boolean offeredIo = this.ioOffered;
             final boolean offeredWorkspace = this.workspaceOffered;
             try (SocketChannel current = SocketChannel.open(StandardProtocolFamily.UNIX)) {
                 this.connecting = current;
@@ -313,6 +315,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                 methods.add("kura.configuration.get");
                 // the read-only catalog of the gateway (R389 first batch): every read is registered, a missing
                 // service answers UNSUPPORTED; an Agent that does not know them gets the registration without them
+                if (offeredIo) WorkspaceCommands.IO.forEach(methods::add);
                 if (offeredWorkspace) WorkspaceCommands.METHODS.forEach(methods::add);
                 if (this.catalogOffered) {
                     for (String method : CatalogReads.METHODS) { methods.add(method); }
@@ -370,7 +373,10 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
                     }); } catch (RejectedExecutionException e) { owner.send(error(frame, "RESOURCE_EXHAUSTED")); }
                 }
             } catch (Exception e) {
-                if (offeredWorkspace && e instanceof IOException && "registration rejected".equals(e.getMessage())) {
+                if (offeredIo && e instanceof IOException && "registration rejected".equals(e.getMessage())) {
+                    this.ioOffered = false;
+                    LOG.info("Retrying bridge registration without live workspace I/O");
+                } else if (offeredWorkspace && e instanceof IOException && "registration rejected".equals(e.getMessage())) {
                     this.workspaceOffered = false;
                     LOG.info("Retrying bridge registration without workspace methods");
                 } else if (offeredCatalog && e instanceof IOException && "registration rejected".equals(e.getMessage())) {
@@ -506,7 +512,7 @@ public final class ManagementBridge implements LocalAgentService, org.eclipse.ku
             catch(IllegalArgumentException e){return error(frame,"CONFLICT");}
             catch(Exception e){return unavailable(frame,frame.get("method").getAsString(),e);}
         }
-        if (WorkspaceCommands.METHODS.contains(frame.get("method").getAsString())) {
+        if (WorkspaceCommands.IO.contains(frame.get("method").getAsString()) || WorkspaceCommands.METHODS.contains(frame.get("method").getAsString())) {
             return WorkspaceCommands.handle(frame);
         }
         if (CatalogReads.handles(frame.get("method").getAsString())) {

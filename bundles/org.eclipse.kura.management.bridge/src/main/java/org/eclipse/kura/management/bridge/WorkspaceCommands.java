@@ -14,6 +14,8 @@ import org.osgi.framework.FrameworkUtil;
 final class WorkspaceCommands {
     static final List<String> METHODS = List.of("kura.workspace.directory", "kura.workspace.detail",
             "kura.workspace.topology", "kura.workspace.properties", "kura.workspace.delta");
+    static final List<String> IO = List.of("kura.workspace.sample", "kura.workspace.activity", "kura.workspace.write");
+    private static final Path POINTS = Path.of("/etc/kura/management-point-write.pids");
     static final String GRAPH = "org.eclipse.kura.wire.graph.WireGraphService";
     private static final Path POLICY = Path.of("/etc/kura/management-workspace-update.pids");
 
@@ -45,24 +47,38 @@ final class WorkspaceCommands {
         };
     }
 
+    private static Set<String> policy(Path path) {
+        try {
+            return parse(AgentPeerPolicy.readOptionalRootFile(path, 512 * 1024));
+        } catch (Exception unsafePolicy) {
+            return Set.of();
+        }
+    }
+
+    static boolean pointsAllowed(JsonObject params, Set<String> workspace, Set<String> points) {
+        if (!allowed("kura.workspace.detail", params, workspace) || !params.has("driver")
+                || !params.get("driver").isJsonPrimitive() || !params.get("driver").getAsJsonPrimitive().isString()) return false;
+        String asset = params.get("pid").getAsString();
+        String driver = params.get("driver").getAsString();
+        return !asset.equals(driver) && workspace.contains(driver) && points.contains(driver) && points.contains(asset);
+    }
+
     @SuppressWarnings("unchecked")
     static JsonObject handle(JsonObject frame) {
         String method = frame.get("method").getAsString();
-        boolean write = method.equals("kura.workspace.properties") || method.equals("kura.workspace.delta");
+        boolean point = method.equals("kura.workspace.write");
+        boolean write = point || method.equals("kura.workspace.properties") || method.equals("kura.workspace.delta");
         boolean sent = false;
         try {
-            if (!METHODS.contains(method) || !frame.has("params") || !frame.get("params").isJsonObject()) {
+            if ((!METHODS.contains(method) && !IO.contains(method)) || !frame.has("params") || !frame.get("params").isJsonObject()) {
                 return ManagementBridge.error(frame, "INVALID_ARGUMENT");
             }
             JsonObject params = frame.getAsJsonObject("params");
             // Re-read the protected file for each request, including after revocation.
-            Set<String> pids;
-            try {
-                pids = parse(AgentPeerPolicy.readOptionalRootFile(POLICY, 512 * 1024));
-            } catch (Exception unsafePolicy) {
-                pids = Set.of();
-            }
-            boolean writable = allowed(method, params, pids);
+            Set<String> pids = policy(POLICY);
+            boolean writable = point ? pointsAllowed(params, pids, policy(POINTS)) : allowed(method, params, pids);
+            if (method.equals("kura.workspace.sample") && !allowed("kura.workspace.detail", params, pids))
+                return ManagementBridge.error(frame, "FORBIDDEN");
             if (write && !writable) return ManagementBridge.error(frame, "FORBIDDEN");
             var context = FrameworkUtil.getBundle(ManagementBridge.class).getBundleContext();
             var refs = context.getServiceReferences(BiFunction.class, "(kura.management.workspace=v1)");
@@ -80,7 +96,12 @@ final class WorkspaceCommands {
                     return ManagementBridge.error(frame, write ? "OUTCOME_UNKNOWN" : "RESOURCE_EXHAUSTED");
                 }
                 JsonObject result = JsonParser.parseString(body).getAsJsonObject();
-                if (result.has("error")) return ManagementBridge.error(frame, result.get("error").getAsString());
+                if (result.has("error")) {
+                    String code = result.get("error").getAsString();
+                    return ManagementBridge.error(frame, "RESULT_UNKNOWN".equals(code) ? "OUTCOME_UNKNOWN" : code);
+                }
+                if (method.equals("kura.workspace.detail") && result.has("item"))
+                    result.addProperty("pointWrite", writable && pointsAllowed(result.getAsJsonObject("item"), pids, policy(POINTS)));
                 if (!writable) result.remove("revision");
                 var reply = ManagementBridge.response(frame);
                 reply.add("result", result);

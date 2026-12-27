@@ -35,4 +35,15 @@ class WorkspaceCommandsTest {
         params.addProperty("pid", "sim11");
         assertFalse(WorkspaceCommands.allowed("kura.workspace.properties", params, policy));
     }
+
+    @Test void writingRequiresBothAssetAndDriverInBothPolicies() {
+        var params = new JsonObject();
+        params.addProperty("pid", "test.asset");
+        params.addProperty("driver", "test.driver");
+        var both = Set.of("test.asset","test.driver");
+        assertTrue(WorkspaceCommands.pointsAllowed(params,both,both));
+        assertFalse(WorkspaceCommands.pointsAllowed(params,both,Set.of("test.asset")));
+        assertFalse(WorkspaceCommands.pointsAllowed(params,Set.of("test.driver"),both));
+        assertFalse(WorkspaceCommands.pointsAllowed(params,both,Set.of()));
+    }
 }
